@@ -159,6 +159,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(offline_hlsl_counter offline/hlsl_counter.comp.spvasm vulkan1.1)
   assemble(uniform_id compute/uniform_id.comp.spvasm vulkan1.3)
   assemble(subgroup_vote compute/subgroup_vote.comp.spvasm vulkan1.3)
+  assemble(subgroup_ballot compute/subgroup_ballot.comp.spvasm vulkan1.3)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
   assemble(fragment_atomic_exchange frag/atomic_exchange.frag.spvasm vulkan1.3)
   assemble(fragment_fwidth frag/fwidth.frag.spvasm vulkan1.3)
@@ -170,7 +171,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   add_custom_target(test_data ALL DEPENDS ${grouped_half_rounding_SPV} ${fragment_terminate_SPV}
                                    ${fragment_atomic_exchange_SPV} ${fragment_fwidth_SPV} ${fragment_derivative_controls_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
-                                   ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV}
+                                   ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
                                    ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV} ${offline_intel_integer_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV})
@@ -278,6 +279,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_subgroup_vote_translate COMMAND spirv2air_cli ${subgroup_vote_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/subgroup-vote.metallib --buffer 0:0:0)
     set_tests_properties(cpu_subgroup_vote_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_subgroup_ballot_translate COMMAND spirv2air_cli ${subgroup_ballot_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/subgroup-ballot.metallib --buffer 0:0:0)
+    set_tests_properties(cpu_subgroup_ballot_translate PROPERTIES LABELS CPU)
     if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
       add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
@@ -387,7 +391,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME fold_gpu COMMAND fold_gpu)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
-             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV})
+             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})

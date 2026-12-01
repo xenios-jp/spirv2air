@@ -38,6 +38,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | HLSL counter association | `OpDecorateId CounterBuffer` | The counter uses its own SPIR-V descriptor and ordinary buffer instructions. Its association does not change the binding layout. |
 | Control barriers | Workgroup/subgroup execution, uniform/workgroup/cross-workgroup/image memory flags | Supported in compute, including combined flags |
 | Subgroup vote | `OpGroupNonUniformAny`, `OpGroupNonUniformAll`, `OpSubgroupAnyKHR`, `OpSubgroupAllKHR`, `OpSubgroupAllEqualKHR` | Boolean votes over active lanes using AIR SIMD-group intrinsics. |
+| Subgroup election and ballot | `OpGroupNonUniformElect`, `OpGroupNonUniformBallot` | Elects the first active lane and returns ballot masks as four 32-bit words. |
 | Memory barriers | `OpMemoryBarrier`, non-relaxed atomic ordering | Explicitly rejected: standalone fences need a newer target |
 | Other image/storage operations | Storage image read/write, sparse images, query format/order, other dimensions | Outside the image profile; rejected |
 | Other atomic widths/forms | 64-bit/float/flag atomics, Kernel-only weak compare/exchange | Outside the Shader/32-bit capability profile; rejected |

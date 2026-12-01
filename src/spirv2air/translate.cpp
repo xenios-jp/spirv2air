@@ -496,7 +496,8 @@ void Translator::decode() {
             c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
             c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
-            c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR)
+            c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
+            c != spv::CapabilityGroupNonUniformBallot)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -2474,6 +2475,22 @@ void Translator::translate(const Inst& in) {
         return derivative(s[0], x, fine, coarse);
       }));
       break;
+    case spv::OpGroupNonUniformElect:
+    case spv::OpGroupNonUniformBallot: {
+      if (constU32(in.operand(2)) != spv::ScopeSubgroup) fail("group operation scope");
+      if (in.op == spv::OpGroupNonUniformElect) {
+        set(intrinsic("air.simd_is_first", i1_, {}, AttrClass::Derivative));
+        break;
+      }
+      Value* predicate = op(3);
+      if (predicate->type != i1_) fail("group ballot predicate");
+      Value* mask = intrinsic("air.simd_ballot.i64", i64_, {predicate}, AttrClass::Derivative);
+      Value* low = b_->cast(Trunc, mask, i32_);
+      Value* high = b_->cast(Trunc, b_->binop(LShr, mask, m_.constInt(i64_, 32)), i32_);
+      Value* result = b_->insertElement(m_.constNull(m_.vecTy(i32_, 4)), low, cint(0));
+      set(b_->insertElement(result, high, cint(1)));
+      break;
+    }
     case spv::OpSubgroupAnyKHR: case spv::OpSubgroupAllKHR: case spv::OpSubgroupAllEqualKHR:
     case spv::OpGroupNonUniformAny: case spv::OpGroupNonUniformAll: {
       const bool legacy = in.op == spv::OpSubgroupAnyKHR || in.op == spv::OpSubgroupAllKHR ||
