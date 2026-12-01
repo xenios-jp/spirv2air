@@ -132,6 +132,7 @@ struct SType {
   bool storageImage = false;      // Image (OpTypeImage Sampled == 2, OpImageWrite)
   bool isSigned = false;          // Int
   bool containsMatrix = false;
+  bool containsNarrowInteger = false;
   std::vector<uint32_t> members;  // Struct
   Type* llvm = nullptr;    // value type; null for types without one (pointers, images, runtime arrays)
 };
@@ -250,7 +251,7 @@ class Translator {
     return true;
   }
   Value* cint(int64_t v) { return m_.constInt(i32_, v); }
-  Value* shiftAmount(Value* v);
+  Value* shiftAmount(Value* v, Type* base);
   Value* convertNumeric(Value* value, Type* result, char resultKind, char sourceKind);
   Value* fusedMultiplyAdd(Value* lhs, Value* rhs, Value* addend);
   Value* derivative(Value* value, bool x, bool fine, bool coarse);
@@ -346,6 +347,8 @@ class Translator {
   bool explicitFloatMode_ = false;
   const uint32_t* redundantEntryFence_ = nullptr;
   void checkEntryFence(size_t index, const std::vector<uint32_t>& root);
+  Type* workgroupStorageType(Type* valueType);
+  Value* convertWorkgroupValue(Value* value, Type* target);
   uint32_t glslExt_ = kNone;
   uint32_t spirv2airExt_ = kNone;  // NonSemantic.spirv2air (KeepBranch)
   bool keepBranch_ = false;        // the current block holds KeepBranch; read by its conditional branch
@@ -540,6 +543,7 @@ void Translator::decode() {
             c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
             c != spv::CapabilityVulkanMemoryModel &&
             c != spv::CapabilitySignedZeroInfNanPreserve &&
+            c != spv::CapabilityInt8 && c != spv::CapabilityInt16 &&
             c != spv::CapabilityGroupNonUniformBallot && c != spv::CapabilityGroupNonUniformArithmetic)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
@@ -878,6 +882,23 @@ void Translator::checkEntryFence(size_t index, const std::vector<uint32_t>& root
   if (sawLabel) redundantEntryFence_ = fence.w;
 }
 
+// AIR boolean vectors work in SSA. Threadgroup memory needs addressable lanes,
+// which Apple emits as i16. Use the same width for pointers into those vectors.
+Type* Translator::workgroupStorageType(Type* valueType) {
+  if (valueType == i1_) return i16_;
+  if (valueType->kind == Type::Vector && valueType->elem == i1_)
+    return m_.vecTy(i16_, valueType->n);
+  if (valueType->kind == Type::Array)
+    return m_.arrayTy(workgroupStorageType(valueType->elem), valueType->n);
+  if (valueType->kind == Type::Struct) {
+    std::vector<Type*> members;
+    members.reserve(valueType->elems.size());
+    for (Type* member : valueType->elems) members.push_back(workgroupStorageType(member));
+    return m_.literalStructTy(std::move(members), valueType->packed);
+  }
+  return valueType;
+}
+
 void Translator::declareType(const Inst& in) {
   uint32_t id = in.operand(0);
   SType& t = types_[id];
@@ -888,8 +909,10 @@ void Translator::declareType(const Inst& in) {
     case spv::OpTypeInt:
       t.count = in.operand(1);
       t.isSigned = in.operand(2) != 0;
-      if (t.count != 32) fail("int width " + std::to_string(t.count));
-      t.llvm = i32_;
+      if (t.count != 8 && t.count != 16 && t.count != 32) fail("int width " + std::to_string(t.count));
+      if (t.count != 32 && !compute()) fail("narrow integers require a compute entry point");
+      t.llvm = m_.intTy(t.count);
+      t.containsNarrowInteger = t.count != 32;
       break;
     case spv::OpTypeFloat:
       t.count = in.operand(1);
@@ -901,6 +924,7 @@ void Translator::declareType(const Inst& in) {
       t.elem = in.operand(1);
       t.count = in.operand(2);
       t.llvm = m_.vecTy(llvmType(t.elem), t.count);
+      t.containsNarrowInteger = type(t.elem).containsNarrowInteger;
       break;
     case spv::OpTypeMatrix:
       t.elem = in.operand(1);
@@ -913,10 +937,12 @@ void Translator::declareType(const Inst& in) {
       t.count = constU32(in.operand(2));
       if (Type* e = type(t.elem).llvm) t.llvm = m_.arrayTy(e, t.count);
       t.containsMatrix = type(t.elem).containsMatrix;
+      t.containsNarrowInteger = type(t.elem).containsNarrowInteger;
       break;
     case spv::OpTypeRuntimeArray:
       t.elem = in.operand(1);
       t.containsMatrix = type(t.elem).containsMatrix;
+      t.containsNarrowInteger = type(t.elem).containsNarrowInteger;
       break;
     case spv::OpTypeStruct: {
       std::vector<Type*> elems;
@@ -924,6 +950,7 @@ void Translator::declareType(const Inst& in) {
       for (unsigned w = 2; w < in.wc; ++w) {
         t.members.push_back(in.w[w]);
         t.containsMatrix |= type(in.w[w]).containsMatrix;
+        t.containsNarrowInteger |= type(in.w[w]).containsNarrowInteger;
         Type* e = type(in.w[w]).llvm;
         representable = representable && e;
         elems.push_back(e);
@@ -937,10 +964,14 @@ void Translator::declareType(const Inst& in) {
       if (type(t.elem).containsMatrix && t.storage != spv::StorageClassFunction &&
           t.storage != spv::StorageClassPrivate && t.storage != spv::StorageClassWorkgroup)
         fail("matrix type requires function, private, or workgroup storage");
+      if (type(t.elem).containsNarrowInteger && t.storage != spv::StorageClassFunction &&
+          t.storage != spv::StorageClassPrivate && t.storage != spv::StorageClassWorkgroup)
+        fail("narrow integers require function, private, or workgroup storage");
       break;
     case spv::OpTypeFunction: break;
     case spv::OpTypeImage:
       t.elem = in.operand(1);
+      if (type(t.elem).containsNarrowInteger) fail("narrow integer image component");
       t.dim = spv::Dim(in.operand(2));
       t.arrayed = in.operand(4) != 0;
       if (directBindings()) {
@@ -1589,7 +1620,7 @@ void Translator::buildComputeEntry() {
         break;
       case spv::StorageClassWorkgroup: {
         // Threadgroup memory: an internal module global, no argument.
-        Type* t = llvmType(pt.elem);
+        Type* t = workgroupStorageType(llvmType(pt.elem));
         p.kind = Pointer::Private;
         p.addrSpace = 3;
         p.ptr = m_.addGlobal("wg" + std::to_string(var), t, 3, m_.constUndef(t), 16);
@@ -2078,12 +2109,29 @@ unsigned localAlignment(const Type* t) {
   return 4;
 }
 
+Value* Translator::convertWorkgroupValue(Value* value, Type* target) {
+  if (value->type == target) return value;
+  if (target->kind == Type::Int || target->kind == Type::Vector)
+    return b_->cast(scalarType(value->type) == i1_ ? ZExt : Trunc, value, target);
+  Value* converted = m_.constUndef(target);
+  const bool structure = target->kind == Type::Struct;
+  const unsigned count = structure ? target->elems.size() : target->n;
+  for (unsigned i = 0; i < count; ++i) {
+    Type* element = structure ? target->elems[i] : target->elem;
+    Value* part = convertWorkgroupValue(b_->extractValue(value, {i}), element);
+    converted = b_->insertValue(converted, part, {i});
+  }
+  return converted;
+}
+
 Value* Translator::load(const Pointer& p) {
   switch (p.kind) {
     case Pointer::Private: {
-      Type* t = p.boolVectorIndex ? p.ptr->type->elem : llvmType(p.type);
-      Value* value = b_->load(t, p.ptr, localAlignment(t));
-      return p.boolVectorIndex ? b_->extractElement(value, p.boolVectorIndex) : value;
+      Type* t = llvmType(p.type);
+      Type* memoryType = p.boolVectorIndex || p.addrSpace == 3 ? p.ptr->type->elem : t;
+      Value* value = b_->load(memoryType, p.ptr, localAlignment(memoryType));
+      if (p.boolVectorIndex) value = b_->extractElement(value, p.boolVectorIndex);
+      return convertWorkgroupValue(value, t);
     }
     case Pointer::Buffer: return loadBuffer(p.type, p.ptr, p.addrSpace, p.offset);
     case Pointer::Resource: return loadResource(p);
@@ -2102,6 +2150,7 @@ Value* Translator::load(const Pointer& p) {
 void Translator::store(const Pointer& p, Value* v) {
   switch (p.kind) {
     case Pointer::Private:
+      if (p.addrSpace == 3) v = convertWorkgroupValue(v, p.ptr->type->elem);
       if (p.boolVectorIndex) {
         Type* t = p.ptr->type->elem;
         Value* vector = b_->load(t, p.ptr, localAlignment(t));
@@ -2142,7 +2191,7 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
       }
     }
     if (!r.boolVectorIndex || gidx.size() > 1)
-      r.ptr = b_->gep(llvmType(base.type), base.ptr, gidx, true);
+      r.ptr = b_->gep(base.ptr->type->elem, base.ptr, gidx, true);
   } else if (base.kind == Pointer::Buffer) {
     Value* off = base.offset;
     for (unsigned k = 0; k < n; ++k) {
@@ -2341,17 +2390,18 @@ Value* Translator::fast(const char* op, ValueRef args) {
 }
 
 // Nir shift semantics: the amount is taken modulo the bit width (LLVM would make an oversized shift poison).
-Value* Translator::shiftAmount(Value* v) {
-  if (v->vk == Value::Const && v->type == i32_) {
+Value* Translator::shiftAmount(Value* v, Type* base) {
+  const unsigned mask = scalarType(base)->n - 1;
+  if (v->vk == Value::Const && v->type->kind == Type::Int) {
     auto* c = static_cast<Constant*>(v);
-    if (c->ck == Constant::Int || c->ck == Constant::Null) return m_.constInt(i32_, int64_t(c->bits & 31));
+    if (c->ck == Constant::Int || c->ck == Constant::Null) return m_.constInt(base, c->bits & mask);
   }
-  Value* mask = cint(31);
-  if (v->type->kind == Type::Vector) {
-    std::vector<Constant*> ms(v->type->n, m_.constInt(i32_, 31));
-    mask = m_.constAggregate(v->type, ms);
-  }
-  return b_->binop(And, v, mask);
+  if (v->type != base)
+    v = b_->cast(scalarType(v->type)->n < scalarType(base)->n ? ZExt : Trunc, v, base);
+  auto* limit = m_.constInt(scalarType(base), mask);
+  if (base->kind == Type::Vector)
+    limit = m_.constAggregate(base, std::vector<Constant*>(base->n, limit));
+  return b_->binop(And, v, limit);
 }
 
 // Guard the operands before division: a select after an invalid LLVM divide would still produce poison.
@@ -2359,24 +2409,26 @@ Value* Translator::shiftAmount(Value* v) {
 // remainders, and INT_MIN and 0 as the quotient and remainder of INT_MIN/-1.
 Value* Translator::integerDivide(Value* x, Value* y, uint16_t op) {
   return perComponent({x, y}, [&](const ValueList& s) {
+    Type* type = s[0]->type;
+    const auto integer = [&](int64_t n) { return m_.constInt(type, n); };
     bool sign = op == spv::OpSDiv || op == spv::OpSRem || op == spv::OpSMod;
     bool rem = op != spv::OpUDiv && op != spv::OpSDiv;
-    Value* zero = b_->icmp(I_EQ, s[1], cint(0));
+    Value* zero = b_->icmp(I_EQ, s[1], integer(0));
     Value* bad = zero;
     Value* overflow = nullptr;
     if (sign) {
-      overflow = b_->binop(And, b_->icmp(I_EQ, s[0], cint(INT32_MIN)), b_->icmp(I_EQ, s[1], cint(-1)));
+      overflow = b_->binop(And, b_->icmp(I_EQ, s[0], integer(-(int64_t(1) << (type->n - 1)))), b_->icmp(I_EQ, s[1], integer(-1)));
       bad = b_->binop(Or, bad, overflow);
     }
-    Value* divisor = b_->select(bad, cint(1), s[1]);
+    Value* divisor = b_->select(bad, integer(1), s[1]);
     Value* r = b_->binop(rem ? (sign ? SRem : URem) : (sign ? SDiv : UDiv), s[0], divisor);
-    if (sign && rem) r = b_->select(overflow, cint(0), r);
+    if (sign && rem) r = b_->select(overflow, integer(0), r);
     if (op == spv::OpSMod) {
-      Value* differentSign = b_->icmp(I_SLT, b_->binop(Xor, s[0], s[1]), cint(0));
-      Value* adjust = b_->binop(And, differentSign, b_->icmp(I_NE, r, cint(0)));
+      Value* differentSign = b_->icmp(I_SLT, b_->binop(Xor, s[0], s[1]), integer(0));
+      Value* adjust = b_->binop(And, differentSign, b_->icmp(I_NE, r, integer(0)));
       r = b_->select(adjust, b_->binop(Add, r, s[1]), r);
     }
-    return b_->select(zero, rem ? s[0] : cint(-1), r);
+    return b_->select(zero, rem ? s[0] : integer(-1), r);
   });
 }
 
@@ -2395,6 +2447,7 @@ Value* Translator::fusedMultiplyAdd(Value* lhs, Value* rhs, Value* addend) {
 
 Value* Translator::extendedInteger(const Inst& in) {
   Value *x = val(in.operand(2)), *y = val(in.operand(3));
+  if (scalarType(x->type) != i32_) fail("non-32-bit extended integer arithmetic");
   Value* lo = perComponent({x, y}, [&](const ValueList& s) -> Value* {
     return b_->binop(in.op == spv::OpIAddCarry ? Add : in.op == spv::OpISubBorrow ? Sub : Mul, s[0], s[1]);
   });
@@ -2538,8 +2591,8 @@ void Translator::translate(const Inst& in) {
     case spv::OpVectorInsertDynamic: {
       bool insert = in.op == spv::OpVectorInsertDynamic;
       Value *v = op(2), *index = op(insert ? 4 : 3);
-      Value* valid = b_->icmp(I_ULT, index, cint(v->type->n));
-      Value* safe = b_->select(valid, index, cint(0));
+      Value* valid = b_->icmp(I_ULT, index, m_.constInt(index->type, v->type->n));
+      Value* safe = b_->select(valid, index, m_.constNull(index->type));
       // Out-of-range indices are undefined in SPIR-V; choose zero / unchanged, without LLVM poison.
       if (insert)
         set(b_->select(valid, b_->insertElement(v, op(3), safe), v));
@@ -2684,9 +2737,9 @@ void Translator::translate(const Inst& in) {
       set(result);
       break;
     }
-    case spv::OpShiftLeftLogical: set(b_->binop(Shl, op(2), shiftAmount(op(3)))); break;
-    case spv::OpShiftRightLogical: set(b_->binop(LShr, op(2), shiftAmount(op(3)))); break;
-    case spv::OpShiftRightArithmetic: set(b_->binop(AShr, op(2), shiftAmount(op(3)))); break;
+    case spv::OpShiftLeftLogical: set(b_->binop(Shl, op(2), shiftAmount(op(3), op(2)->type))); break;
+    case spv::OpShiftRightLogical: set(b_->binop(LShr, op(2), shiftAmount(op(3), op(2)->type))); break;
+    case spv::OpShiftRightArithmetic: set(b_->binop(AShr, op(2), shiftAmount(op(3), op(2)->type))); break;
     case spv::OpBitwiseAnd: case spv::OpLogicalAnd: bin(And); break;
     case spv::OpBitwiseOr: case spv::OpLogicalOr: bin(Or); break;
     case spv::OpBitwiseXor: case spv::OpLogicalNotEqual: bin(Xor); break;
@@ -2694,16 +2747,20 @@ void Translator::translate(const Inst& in) {
     case spv::OpLogicalNot: set(b_->binop(Xor, op(2), allOnes(rt(), 1))); break;
     case spv::OpLogicalEqual: icmp(I_EQ); break;
     case spv::OpBitReverse:
+      if (scalarType(rt()) != i32_) fail("non-32-bit OpBitReverse");
       set(perComponent({op(2)}, [&](const ValueList& s) {
         return intrinsic("air.reverse_bits.i32", i32_, s, AttrClass::Pure);
       }));
       break;
     case spv::OpBitCount:
+      if (scalarType(op(2)->type) != i32_ || scalarType(rt()) != i32_) fail("non-32-bit OpBitCount");
       set(perComponent({op(2)}, [&](const ValueList& s) {
         return intrinsic("air.popcount.i32", i32_, s, AttrClass::Pure);
       }));
       break;
     case spv::OpBitFieldInsert:
+      if (scalarType(rt()) != i32_ || scalarType(op(4)->type) != i32_ || scalarType(op(5)->type) != i32_)
+        fail("non-32-bit OpBitFieldInsert");
       // Count 0 leaves Base unchanged; skip the guard when Count is a known non-zero constant.
       set(perComponent({op(2), op(3), op(4), op(5)}, [&](const ValueList& s) {
         Value* r = intrinsic("air.insert_bits.u.i32", i32_, s, AttrClass::Bits);
@@ -2712,6 +2769,8 @@ void Translator::translate(const Inst& in) {
       break;
     case spv::OpBitFieldSExtract:
     case spv::OpBitFieldUExtract: {
+      if (scalarType(rt()) != i32_ || scalarType(op(3)->type) != i32_ || scalarType(op(4)->type) != i32_)
+        fail("non-32-bit bit-field extract");
       const char* name = in.op == spv::OpBitFieldSExtract ? "air.extract_bits.s.i32" : "air.extract_bits.u.i32";
       // Count 0 yields 0 (air.extract_bits leaves the result unspecified for it).
       set(perComponent({op(2), op(3), op(4)}, [&](const ValueList& s) {
@@ -2727,6 +2786,10 @@ void Translator::translate(const Inst& in) {
       set(perComponent({op(2)}, [&](const ValueList& s) {
         return convertNumeric(s[0], scalarType(rt()), in.op == spv::OpConvertFToS ? 's' : 'u', 'f');
       }));
+      break;
+    case spv::OpSConvert:
+    case spv::OpUConvert:
+      cast(scalarType(op(2)->type)->n > scalarType(rt())->n ? Trunc : in.op == spv::OpSConvert ? SExt : ZExt);
       break;
     case spv::OpFConvert:
       if (decor_[res()].unsupportedFPRounding) fail("OpFConvert rounding mode");
@@ -3060,8 +3123,9 @@ void Translator::translate(const Inst& in) {
       break;
     }
     case spv::OpSwitch: {
-      Instruction* sw = b_->switch_(op(0), block(in.operand(1)));
-      for (unsigned w = 3; w + 1 < in.wc; w += 2) Builder::addCase(sw, m_.constInt(i32_, in.w[w]), block(in.w[w + 1]));
+      Value* selector = op(0);
+      Instruction* sw = b_->switch_(selector, block(in.operand(1)));
+      for (unsigned w = 3; w + 1 < in.wc; w += 2) Builder::addCase(sw, m_.constInt(selector->type, in.w[w]), block(in.w[w + 1]));
       break;
     }
     case spv::OpReturn: b_->br(exit_); break;
@@ -3170,6 +3234,7 @@ Value* Translator::extInst(const Inst& in) {
     return true;
   };
   auto ints = [&](const char* name, std::vector<Value*> ops) {
+    if (scalarType(ops[0]->type) != i32_) fail("non-32-bit integer extended instruction");
     return perComponent(std::move(ops), [&](const ValueList& s) {
       return intrinsic(name, i32_, s, AttrClass::Pure);
     });
@@ -3177,12 +3242,15 @@ Value* Translator::extInst(const Inst& in) {
   switch (in.w[4]) {
     case GLSLstd450SAbs:
       return perComponent({a(0)}, [&](const ValueList& s) {
-        return b_->select(b_->icmp(I_SLT, s[0], cint(0)), b_->binop(Sub, cint(0), s[0]), s[0]);
+        Value* zero = m_.constNull(s[0]->type);
+        return b_->select(b_->icmp(I_SLT, s[0], zero), b_->binop(Sub, zero, s[0]), s[0]);
       });
     case GLSLstd450SSign:
       return perComponent({a(0)}, [&](const ValueList& s) {
-        Value* positive = b_->cast(ZExt, b_->icmp(I_SGT, s[0], cint(0)), i32_);
-        return b_->select(b_->icmp(I_SLT, s[0], cint(0)), cint(-1), positive);
+        Type* type = s[0]->type;
+        Value* zero = m_.constNull(type);
+        Value* positive = b_->cast(ZExt, b_->icmp(I_SGT, s[0], zero), type);
+        return b_->select(b_->icmp(I_SLT, s[0], zero), m_.constInt(type, -1), positive);
       });
     case GLSLstd450FSign:
       if (scalarType(a(0)->type) != f32_) fail("non-32-bit FSign");
@@ -3398,6 +3466,7 @@ Value* Translator::extInst(const Inst& in) {
     case GLSLstd450FindSMsb:
       return findMsb(a(0), true);
     case GLSLstd450FindILsb:
+      if (scalarType(a(0)->type) != i32_) fail("non-32-bit GLSL bit scan");
       return perComponent({a(0)}, [&](const ValueList& s) {
         Value* ctz = intrinsic("air.ctz.i32", i32_, {s[0], m_.constInt(i1_, 0)}, AttrClass::Pure);
         return b_->select(b_->icmp(I_EQ, s[0], cint(0)), cint(-1), ctz);
@@ -3730,6 +3799,7 @@ Value* Translator::splitFloat(const Inst& in, bool frexp) {
 // FindUMsb / FindSMsb: the index of the most significant set bit, or of the most significant bit differing from
 // the sign for a negative signed value (so FindSMsb(-1) is -1 as well).
 Value* Translator::findMsb(Value* x, bool sign) {
+  if (scalarType(x->type) != i32_) fail("non-32-bit GLSL bit scan");
   return perComponent({x}, [&](const ValueList& s) {
     Value* v = s[0];
     if (sign) v = b_->binop(Xor, b_->binop(AShr, v, cint(31)), v);

@@ -1,0 +1,112 @@
+; Write different boolean lanes concurrently and verify the narrow integer results after synchronization.
+               OpCapability Shader
+               OpCapability Int8
+               OpCapability Int16
+        %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %scratch %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+       %bool4 = OpTypeVector %bool 4
+        %char = OpTypeInt 8 1
+       %uchar = OpTypeInt 8 0
+      %ushort = OpTypeInt 16 0
+         %int = OpTypeInt 32 1
+        %uint = OpTypeInt 32 0
+       %false = OpConstantFalse %bool
+    %allFalse = OpConstantComposite %bool4 %false %false %false %false
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+       %three = OpConstant %uint 3
+        %four = OpConstant %uint 4
+       %seven = OpConstant %uint 7
+         %ten = OpConstant %uint 10
+     %hundred = OpConstant %uint 100
+       %eight = OpConstant %int 8
+      %three8 = OpConstant %char 3
+       %one16 = OpConstant %ushort 1
+     %stamp16 = OpConstant %ushort 412
+   %semantics = OpConstant %uint 264
+        %cell = OpTypeStruct %bool4 %ushort
+     %initial = OpConstantComposite %cell %allFalse %stamp16
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %inputTy = OpTypePointer Input %uint
+      %cellTy = OpTypePointer Workgroup %cell
+       %bitTy = OpTypePointer Workgroup %bool
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %inputTy Input
+     %scratch = OpVariable %cellTy Workgroup
+      %output = OpVariable %blockTy StorageBuffer
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+       %first = OpIEqual %bool %lane %zero
+               OpSelectionMerge %afterInit None
+               OpBranchConditional %first %init %afterInit
+        %init = OpLabel
+               OpStore %scratch %initial
+               OpBranch %afterInit
+   %afterInit = OpLabel
+               OpControlBarrier %two %two %semantics
+      %parity = OpBitwiseAnd %uint %lane %one
+        %even = OpIEqual %bool %parity %zero
+     %lanePtr = OpAccessChain %bitTy %scratch %zero %lane
+               OpStore %lanePtr %even
+               OpControlBarrier %two %two %semantics
+       %other = OpBitwiseXor %uint %lane %one
+     %peerPtr = OpAccessChain %bitTy %scratch %zero %other
+        %peer = OpLoad %bool %peerPtr
+      %loaded = OpLoad %cell %scratch
+       %flags = OpCompositeExtract %bool4 %loaded 0
+       %lane8 = OpUConvert %uchar %lane
+        %mine = OpVectorExtractDynamic %bool %flags %lane8
+      %mineOk = OpLogicalEqual %bool %mine %even
+      %peerOk = OpLogicalNotEqual %bool %peer %even
+      %actual = OpCompositeExtract %ushort %loaded 1
+     %stampOk = OpIEqual %bool %actual %stamp16
+       %lanes = OpLogicalAnd %bool %mineOk %peerOk
+     %groupOk = OpLogicalAnd %bool %lanes %stampOk
+       %delta = OpISub %uint %lane %seven
+      %signed = OpBitcast %int %delta
+        %arg8 = OpSConvert %char %signed
+      %quot8 = OpSDiv %char %arg8 %three8
+       %mod8 = OpSMod %char %arg8 %three8
+     %shift16 = OpShiftLeftLogical %ushort %one16 %lane8
+        %quot = OpSConvert %int %quot8
+         %mod = OpUConvert %uint %mod8
+       %shift = OpUConvert %uint %shift16
+      %bias32 = OpIAdd %int %quot %eight
+        %bias = OpBitcast %uint %bias32
+          %hi = OpIMul %uint %bias %hundred
+         %mid = OpIMul %uint %mod %ten
+      %joined = OpIAdd %uint %hi %mid
+       %total = OpIAdd %uint %joined %shift
+               OpSelectionMerge %afterSwitch None
+               OpSwitch %lane8 %normal 3 %last
+      %normal = OpLabel
+               OpBranch %afterSwitch
+        %last = OpLabel
+               OpBranch %afterSwitch
+ %afterSwitch = OpLabel
+      %branch = OpPhi %uint %zero %normal %three %last
+     %rightId = OpSelect %uint %first %zero %lane
+      %isLast = OpIEqual %bool %lane %three
+    %expected = OpSelect %uint %isLast %three %zero
+       %didIt = OpIEqual %bool %branch %expected
+      %passed = OpLogicalAnd %bool %groupOk %didIt
+      %result = OpSelect %uint %passed %total %zero
+         %dst = OpAccessChain %wordTy %output %zero %rightId
+               OpStore %dst %result
+               OpReturn
+               OpFunctionEnd
