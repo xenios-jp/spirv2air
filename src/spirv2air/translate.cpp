@@ -10,6 +10,7 @@
 #include <spirv/unified1/GLSL.std.450.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -43,20 +44,25 @@ namespace {
 struct StageTimer {
   static constexpr const char* kNames[7] = {"translate", "promoteAllocas", "scalarize", "cse",
                                             "cleanup",   "writeBitcode",   "mtlb"};
-  static inline double totals[7] = {};
+  static inline std::atomic<int64_t> totals[7]{};
   bool on = std::getenv("S2A_STAGE_TIMES") != nullptr;
-  std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point last = on ? std::chrono::steady_clock::now() :
+                                                   std::chrono::steady_clock::time_point{};
   void lap(int stage) {
     if (!on) return;
     static const int registered = std::atexit([] {
       double sum = 0;
-      for (double t : totals) sum += t;
-      for (int i = 0; i < 7; ++i)
-        std::fprintf(stderr, "stage %-15s %10.1f ms %5.1f%%\n", kNames[i], totals[i] / 1000, 100 * totals[i] / sum);
+      for (const auto& t : totals) sum += t.load(std::memory_order_relaxed);
+      for (int i = 0; i < 7; ++i) {
+        double time = totals[i].load(std::memory_order_relaxed);
+        std::fprintf(stderr, "stage %-15s %10.1f ms %5.1f%%\n", kNames[i], time / 1000000,
+                     sum == 0 ? 0 : 100 * time / sum);
+      }
     });
     (void)registered;
     auto now = std::chrono::steady_clock::now();
-    totals[stage] += std::chrono::duration<double, std::micro>(now - last).count();
+    totals[stage].fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(),
+                           std::memory_order_relaxed);
     last = now;
   }
 };
