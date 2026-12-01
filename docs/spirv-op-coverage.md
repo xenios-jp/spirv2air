@@ -19,6 +19,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Intel integer operations | `SPV_INTEL_shader_integer_functions2` | Supports 32-bit scalars and vectors. Count, absolute difference, saturating arithmetic and averages use AIR intrinsics available at both minimum targets. |
 | Classification | `OpIsInf`; `OpIsNan` | Supported |
 | Compiler hints | `OpAssumeTrueKHR`, `OpExpectKHR` | The assumption is ignored and the expected-value hint returns the original input. |
+| Floating-point execution modes | `SignedZeroInfNanPreserve`, `FPFastMathDefault` | Accepts binary16 and binary32 modes and keeps arithmetic strict without optional contraction. |
 | Selection/copy | Vector/scalar `OpSelect`, `OpCopyObject`; `OpCopyLogical` | Supported |
 | Function-local memory copy | `OpCopyMemory` | Copies between function-local objects of the same type. Memory operand masks must be omitted or `None`. |
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |

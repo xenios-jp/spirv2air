@@ -1,0 +1,48 @@
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability FloatControls2
+               OpExtension "SPV_KHR_float_controls2"
+        %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %frag_coord %color
+               OpExecutionMode %main OriginUpperLeft
+               OpExecutionModeId %main FPFastMathDefault %float %zero
+               OpExecutionModeId %main FPFastMathDefault %half %zero
+               OpDecorate %frag_coord BuiltIn FragCoord
+               OpDecorate %color Location 0
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+        %half = OpTypeFloat 16
+      %float4 = OpTypeVector %float 4
+        %zero = OpConstant %uint 0
+    %zeroSign = OpConstant %uint 2147483648
+      %f_zero = OpConstant %float 0
+       %f_one = OpConstant %float 1
+         %red = OpConstantComposite %float4 %f_one %f_zero %f_zero %f_one
+       %black = OpConstantComposite %float4 %f_zero %f_zero %f_zero %f_one
+     %coordTy = OpTypePointer Input %float4
+     %colorTy = OpTypePointer Output %float4
+   %frag_coord = OpVariable %coordTy Input
+        %color = OpVariable %colorTy Output
+         %main = OpFunction %void None %fn
+        %entry = OpLabel
+        %coord = OpLoad %float4 %frag_coord
+            %x = OpCompositeExtract %float %coord 0
+         %negZ = OpBitcast %float %zeroSign
+       %scaled = OpFMul %float %x %negZ
+         %sine = OpExtInst %float %glsl Sin %scaled
+         %bits = OpBitcast %uint %sine
+        %f32Ok = OpIEqual %bool %bits %zeroSign
+        %halfX = OpFConvert %half %scaled
+     %halfSine = OpExtInst %half %glsl Sin %halfX
+     %expanded = OpFConvert %float %halfSine
+     %halfBits = OpBitcast %uint %expanded
+        %f16Ok = OpIEqual %bool %halfBits %zeroSign
+         %pass = OpLogicalAnd %bool %f32Ok %f16Ok
+       %result = OpSelect %float4 %pass %red %black
+               OpStore %color %result
+               OpReturn
+               OpFunctionEnd

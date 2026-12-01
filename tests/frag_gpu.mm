@@ -149,8 +149,8 @@ bool checkDualSource(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLFunc
 
 int main(int argc, const char** argv) {
   @autoreleasepool {
-    if (argc != 4 && argc != 11)
-      return fprintf(stderr, "usage: frag_gpu <sample.frag.spv> <demote.frag.spv> <fma.frag.spv> [subgroup.frag.spv sample_position.frag.spv view_index.frag.spv draw_parameters.vert.spv dual_source.frag.spv vertex_outputs.vert.spv per_vertex_point_size.vert.spv]\n"), 2;
+    if (argc != 4 && argc != 12)
+      return fprintf(stderr, "usage: frag_gpu <sample.frag.spv> <demote.frag.spv> <fma.frag.spv> [subgroup.frag.spv sample_position.frag.spv view_index.frag.spv draw_parameters.vert.spv dual_source.frag.spv vertex_outputs.vert.spv per_vertex_point_size.vert.spv fragment_float_default.spv]\n"), 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return fprintf(stderr, "no Metal device\n"), 1;
     if (![device supportsTextureSampleCount:kSamples]) return fprintf(stderr, "no 4x MSAA\n"), 1;
@@ -326,7 +326,7 @@ int main(int argc, const char** argv) {
            fmaDiff, strictBad, fusedNonzero);
     if (fmaDiff || strictBad) ++failures;
 
-    if (argc == 11) {
+    if (argc == 12) {
       id<MTLFunction> fn = load(argv[4]);
       if (!fn) return 1;
       id<MTLRenderPipelineState> subgroup = pipeline(fn);
@@ -345,7 +345,7 @@ int main(int argc, const char** argv) {
       failures += wrong || !multipleLanes;
     }
 
-    if (argc == 11) {
+    if (argc == 12) {
       id<MTLFunction> samplePosition = load(argv[5]);
       id<MTLRenderPipelineState> state = samplePosition ? pipeline(samplePosition) : nil;
       Run sampleRun;
@@ -388,7 +388,7 @@ int main(int argc, const char** argv) {
       }
     }
 
-    if (argc == 11) {
+    if (argc == 12) {
       id<MTLFunction> vertex = [source newFunctionWithName:@"vtx"];
       if (!checkDualSource(device, queue, vertex, [source newFunctionWithName:@"dualSource"], tlab)) return 1;
       for (bool direct : {false, true}) {
@@ -398,7 +398,7 @@ int main(int argc, const char** argv) {
       }
     }
 
-    if (argc == 11) {
+    if (argc == 12) {
       id<MTLFunction> color = [source newFunctionWithName:@"ref_point_fragment"];
       if (!color) return 1;
       spirv2air::Options options;
@@ -424,6 +424,16 @@ int main(int argc, const char** argv) {
           return fprintf(stderr, "frag_gpu: point fixture %zu covered %u and %u samples\n",
                          i, covered[0], covered[1]), 1;
       }
+    }
+
+    if (argc == 12) {
+      id<MTLFunction> function = load(argv[11]);
+      auto state = function ? pipeline(function) : nil;
+      Run run;
+      if (!state || !draw(state, 1, run)) return 1;
+      for (size_t i = 0; i < run.texels.size(); i += 4)
+        if (run.texels[i] != 1.f)
+          return fprintf(stderr, "frag_gpu: precise sin lost the sign of zero at sample %zu\n", i / 4), 1;
     }
     return failures ? 1 : 0;
   }

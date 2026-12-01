@@ -342,6 +342,7 @@ class Translator {
   uint32_t localSize_[3] = {1, 1, 1};
   bool logicalGLSL450_ = false;
   bool resourceFreeFences_ = true;
+  bool explicitFloatMode_ = false;
   const uint32_t* redundantEntryFence_ = nullptr;
   void checkEntryFence(size_t index, const std::vector<uint32_t>& root);
   uint32_t glslExt_ = kNone;
@@ -470,6 +471,15 @@ bool Translator::isConstFloat(uint32_t id, float f) const {
   return isFloatBits(consts_[id], f);
 }
 
+void validateFastMathDefault(uint32_t flags) {
+  constexpr uint32_t transform = spv::FPFastMathModeAllowTransformMask;
+  constexpr uint32_t contractAndReassoc = uint32_t(spv::FPFastMathModeAllowContractMask) | spv::FPFastMathModeAllowReassocMask;
+  const uint32_t allowed = spv::FPFastMathModeNotNaNMask | spv::FPFastMathModeNotInfMask |
+      spv::FPFastMathModeNSZMask | spv::FPFastMathModeAllowRecipMask | contractAndReassoc | transform;
+  if ((flags & ~allowed) || ((flags & transform) && (flags & contractAndReassoc) != contractAndReassoc))
+    fail("unsupported FPFastMathDefault mask");
+}
+
 void Translator::decode() {
   if (count_ < 5 || words_[0] != spv::MagicNumber) fail("not SPIR-V");
   if (options_.halfPackingRounding != HalfPackingRounding::NearestEven &&
@@ -503,6 +513,7 @@ void Translator::decode() {
 
   std::vector<uint32_t> root(bound, kNone);  // access chain -> its root variable
   size_t firstMemoryBarrier = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> floatMathDefaults;
   std::vector<const Inst*> decorationGroups;
   uint32_t workgroupSizeId = kNone;
   std::array<uint32_t, 3> localSizeIds{};
@@ -526,6 +537,7 @@ void Translator::decode() {
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
             c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
+            c != spv::CapabilitySignedZeroInfNanPreserve &&
             c != spv::CapabilityGroupNonUniformBallot && c != spv::CapabilityGroupNonUniformArithmetic)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
@@ -581,6 +593,11 @@ void Translator::decode() {
           case spv::ExecutionModeDepthGreater:
             depthQualifier_ = "air.greater";
             break;
+          case spv::ExecutionModeSignedZeroInfNanPreserve:
+            if (in.wc != 4 || (in.operand(2) != 16 && in.operand(2) != 32))
+              fail("unsupported SignedZeroInfNanPreserve width");
+            explicitFloatMode_ = true;
+            break;
           case spv::ExecutionModeDenormFlushToZero: break;
           case spv::ExecutionModeIsolines:
             // Metal's tessellator has triangle and quad domains only.
@@ -589,6 +606,12 @@ void Translator::decode() {
         }
         break;
       case spv::OpExecutionModeId:
+        if (in.wc >= 3 && in.operand(1) == spv::ExecutionModeFPFastMathDefault) {
+          if (in.wc != 5) fail("invalid FPFastMathDefault execution mode");
+          floatMathDefaults.emplace_back(in.operand(2), in.operand(3));
+          explicitFloatMode_ = true;
+          break;
+        }
         if (in.wc >= 3 && in.operand(1) == spv::ExecutionModeLocalSizeId) {
           if (in.wc != 6) fail("invalid LocalSizeId execution mode");
           for (unsigned c = 0; c < 3; ++c) localSizeIds[c] = in.operand(2 + c);
@@ -759,6 +782,12 @@ void Translator::decode() {
       if (auto it = pulled_.find(root[p] != kNone ? root[p] : p); it != pulled_.end()) it->second = true;
     }
   if (entryId_ == kNone || !functionBegin_ || !functionEnd_) fail("no entry point");
+  for (const auto& [target, flags] : floatMathDefaults) {
+    const auto& scalar = type(target);
+    if (scalar.op != spv::OpTypeFloat || (scalar.count != 16 && scalar.count != 32))
+      fail("unsupported FPFastMathDefault type");
+    validateFastMathDefault(constU32(flags));
+  }
   if (model_ != spv::ExecutionModelVertex && model_ != spv::ExecutionModelFragment &&
       model_ != spv::ExecutionModelTessellationEvaluation && model_ != spv::ExecutionModelGLCompute)
     fail("execution model " + std::to_string(model_));
@@ -1843,8 +1872,14 @@ void Translator::finalizeMetadata() {
     m_.addNamedMD("air.language_version", {N({S("Metal"), I(3), I(1), I(0)})});
     return;
   }
-  if (!attachmentArgs_.empty())
+  if (explicitFloatMode_) {
+    m_.addNamedMD("air.compile_options",
+                  {N({S("air.compile.denorms_disable")}), N({S("air.compile.fast_math_disable")}),
+                   N({S(attachmentArgs_.empty() ? "air.compile.framebuffer_fetch_disable"
+                                                : "air.compile.framebuffer_fetch_enable")})});
+  } else if (!attachmentArgs_.empty()) {
     m_.addNamedMD("air.compile_options", {N({S("air.compile.framebuffer_fetch_enable")})});
+  }
   for (const Output& o : outputs_) outs.push_back(N(o.md));
   bool vertex = model_ != spv::ExecutionModelFragment;  // vertex or post-tessellation vertex
   std::vector<Metadata*> fn = {m_.mdValue(main_), N(outs), N(args)};
@@ -2272,16 +2307,14 @@ Value* Translator::intrinsic(const std::string& name, Type* ret, ValueRef args, 
 }
 
 Value* Translator::fast(const char* op, ValueRef args) {
-  // Compute shaders are compiled as MSL with fast math off (the dump shaders pack exact bit patterns): the precise
-  // intrinsics, `air.<op>.f32`, with no fast-math flags.
-  // The callee is kept per op (a string literal, compared by address; compute() does not change within a translation),
-  // so the name is built and looked up once for each.
+  // Use precise AIR intrinsics for compute shaders and explicit floating-point execution modes.
+  // Cache one declaration per operation for the current translation.
   return perComponent(args, [&](const ValueList& s) {
     Function* f = nullptr;
     for (const auto& [name, decl] : fastDecls_)
       if (name == op) f = decl;
     if (!f) {
-      f = intrinsicDecl(std::string(compute() ? "air." : "air.fast_") + op + ".f32", f32_, s, AttrClass::Pure);
+      f = intrinsicDecl(std::string(compute() || explicitFloatMode_ ? "air." : "air.fast_") + op + ".f32", f32_, s, AttrClass::Pure);
       fastDecls_.push_back({op, f});
     }
     return b_->call(f, s, nullptr, "", 0);
@@ -2550,7 +2583,7 @@ void Translator::translate(const Inst& in) {
     case spv::OpFSub:
     case spv::OpFMul: {
       Value *x = op(2), *y = op(3);
-      {
+      if (!explicitFloatMode_) {
         // MSL compiled with fast math off still contracts a*b+c inside one expression into fmuladd, which is what
         // SPIRV-Cross's output (single-use temporaries are inlined) gets. Reproduce it for single-use products, in
         // every stage: SPIR-V and D3D12 allow contraction unless the operation is NoContraction (precise).
@@ -2750,8 +2783,11 @@ void Translator::translate(const Inst& in) {
     case spv::OpFUnordEqual: fcmp(F_UEQ); break;
     case spv::OpIsInf:
       set(perComponent({op(2)}, [&](const ValueList& s) {
-        Value* magnitude = b_->binop(And, b_->cast(BitCast, s[0], i32_), cint(0x7FFFFFFF));
-        return b_->icmp(I_EQ, magnitude, cint(0x7F800000));
+        const bool half = s[0]->type == f16_;
+        Type* bits = half ? i16_ : i32_;
+        Value* mask = m_.constInt(bits, half ? 0x7FFF : 0x7FFFFFFF);
+        Value* magnitude = b_->binop(And, b_->cast(BitCast, s[0], bits), mask);
+        return b_->icmp(I_EQ, magnitude, m_.constInt(bits, half ? 0x7C00 : 0x7F800000));
       }));
       break;
     case spv::OpIsNan: set(b_->fcmp(F_UNO, op(2), op(2))); break;
@@ -3266,7 +3302,17 @@ Value* Translator::extInst(const Inst& in) {
     case GLSLstd450Log2: return fast("log2", {a(0)});
     case GLSLstd450Sqrt: return fast("sqrt", {a(0)});
     case GLSLstd450InverseSqrt: return fast("rsqrt", {a(0)});
-    case GLSLstd450Sin: return fast("sin", {a(0)});
+    case GLSLstd450Sin: {
+      Value* x = a(0);
+      if (scalarType(x->type) != f16_) return fast("sin", {x});
+      return perComponent({x}, [&](const ValueList& s) -> Value* {
+        if (!explicitFloatMode_) return intrinsic("air.sin.f16", f16_, s, AttrClass::Pure);
+        // The native FP16 sine can discard the sign of zero.
+        Value* wide = b_->cast(FPExt, s[0], f32_);
+        Value* sine = intrinsic("air.sin.f32", f32_, {wide}, AttrClass::Pure);
+        return b_->cast(FPTrunc, sine, f16_);
+      });
+    }
     case GLSLstd450Cos: return fast("cos", {a(0)});
     case GLSLstd450FMin: case GLSLstd450NMin: return fast("fmin", {a(0), a(1)});
     case GLSLstd450FMax: case GLSLstd450NMax: return fast("fmax", {a(0), a(1)});

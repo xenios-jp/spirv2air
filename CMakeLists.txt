@@ -166,6 +166,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(private_fence compute/private_fence.comp.spvasm vulkan1.3)
   assemble(workgroup_fence compute/workgroup_fence.comp.spvasm vulkan1.3)
   assemble(entry_fence compute/entry_fence.comp.spvasm vulkan1.3)
+  assemble(float_preserve compute/float_preserve.comp.spvasm vulkan1.3)
+  assemble(compute_float_default compute/float_math_default.comp.spvasm vulkan1.3)
+  assemble(fragment_float_default frag/float_math_default.frag.spvasm vulkan1.3)
   assemble(entry_fence_device_store compute/entry_fence_device_store.comp.spvasm vulkan1.3)
   assemble(entry_fence_atomic compute/entry_fence_atomic.comp.spvasm vulkan1.3)
   assemble(shared_fence_reject compute/shared_fence_reject.comp.spvasm vulkan1.3)
@@ -196,6 +199,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
                                    ${private_fence_SPV} ${workgroup_fence_SPV} ${shared_fence_reject_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
+                                   ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
                                    ${vertex_outputs_SPV} ${per_vertex_point_size_SPV}
                                    ${draw_parameters_SPV} ${view_index_SPV} ${sample_position_SPV}
                                    ${workgroup_size_literals_SPV} ${local_size_id_SPV}
@@ -344,6 +348,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_entry_fence COMMAND spirv2air_cli ${entry_fence_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/entry-fence.metallib --buffer 0:0:0)
     set_tests_properties(cpu_entry_fence PROPERTIES LABELS CPU)
+    add_test(NAME cpu_float_preserve COMMAND spirv2air_cli ${float_preserve_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/float-preserve.metallib --buffer 0:0:0)
+    add_test(NAME cpu_compute_float_default COMMAND spirv2air_cli ${compute_float_default_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/compute-float-default.metallib --buffer 0:0:0)
+    add_test(NAME cpu_fragment_float_default COMMAND spirv2air_cli ${fragment_float_default_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/fragment-float-default.metallib)
+    set_tests_properties(cpu_float_preserve cpu_compute_float_default cpu_fragment_float_default PROPERTIES LABELS CPU)
     foreach(fixture IN ITEMS entry_fence_device_store entry_fence_atomic)
       add_test(NAME cpu_reject_${fixture} COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${${fixture}_SPV}
@@ -498,11 +509,11 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
              ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
-             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV})
+             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
       ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}
-      ${vertex_outputs_SPV} ${per_vertex_point_size_SPV})
+      ${vertex_outputs_SPV} ${per_vertex_point_size_SPV} ${fragment_float_default_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})
     add_test(NAME strict_fma_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_fma_SPV})
     add_test(NAME flat_gpu COMMAND flat_gpu ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV})

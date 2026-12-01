@@ -908,12 +908,12 @@ bool testPrivateFence(const Context& c, const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 30)
+  if (argc != 32)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
                            "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
                            "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
-                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv\n"),
+                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -936,20 +936,23 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testComputeWords(c, argv[argc - 12], "replicated composites", 1, {14, 60, 22, 22}) && ran;
-    ran = testComputeWords(c, argv[argc - 11], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
-    ran = testHlslCounter(c, argv[argc - 10]) && ran;
-    ran = testComputeWords(c, argv[argc - 9], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 8], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 7], "integer subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 14], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 13], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
+    ran = testHlslCounter(c, argv[argc - 12]) && ran;
+    ran = testComputeWords(c, argv[argc - 11], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 10], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 9], "integer subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 6], "floating-point subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 8], "floating-point subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 5], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
-    ran = testSubgroupBuiltins(c, argv[argc - 4]) && ran;
-    ran = testPrivateFence(c, argv[argc - 3]) && ran;
-    ran = testComputeWords(c, argv[argc - 2], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
-    ran = testComputeWords(c, argv[argc - 1], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
+    ran = testComputeWords(c, argv[argc - 7], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
+    ran = testSubgroupBuiltins(c, argv[argc - 6]) && ran;
+    ran = testPrivateFence(c, argv[argc - 5]) && ran;
+    ran = testComputeWords(c, argv[argc - 4], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
+    ran = testComputeWords(c, argv[argc - 3], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
+    const std::array<uint32_t, 4> floatModeResults{0x80000000u, 0xff800000u, 1, 0};
+    ran = testComputeWords(c, argv[argc - 2], "signed-zero and NaN preservation", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 1], "explicit floating-point defaults", 1, floatModeResults, {}, 4) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");
