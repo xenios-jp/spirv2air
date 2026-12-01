@@ -1,0 +1,27 @@
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability StorageInputOutput16
+               OpExtension "SPV_KHR_16bit_storage"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %color
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %color Location 0
+     %rounding = OpDecorationGroup
+               OpDecorate %rounding FPRoundingMode RTZ
+               OpGroupDecorate %rounding %value
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+       %float = OpTypeFloat 32
+        %half = OpTypeFloat 16
+      %float4 = OpTypeVector %float 4
+       %half4 = OpTypeVector %half 4
+         %mid = OpConstant %float 1.00146484375
+       %color4 = OpConstantComposite %float4 %mid %mid %mid %mid
+        %ptr = OpTypePointer Output %half4
+       %color = OpVariable %ptr Output
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %value = OpFConvert %half4 %color4
+               OpStore %color %value
+               OpReturn
+               OpFunctionEnd

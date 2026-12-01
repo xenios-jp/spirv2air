@@ -8,6 +8,7 @@
 #include <spirv2air.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -793,8 +794,8 @@ bool testAtomicExtra(const Context& c, const char* path) {
   return true;
 }
 
-bool testLocalCopyBoolVector(const Context& c, const char* path) {
-  const char* test = "local boolean vector copy";
+bool testComputeWords(const Context& c, const char* path, const char* test, unsigned groups,
+                      const std::array<uint32_t, 4>& expected) {
   spirv2air::Options options;
   options.bindings = {{0, 0, 0, 0}};
   id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
@@ -805,24 +806,23 @@ bool testLocalCopyBoolVector(const Context& c, const char* path) {
   id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
   [encoder setComputePipelineState:pipeline];
   [encoder setBuffer:out offset:0 atIndex:0];
-  [encoder dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
   [encoder endEncoding];
   if (!wait(commands, test)) return false;
 
-  const uint32_t expected[] = {7, 4, 13, 1};
   const auto* actual = static_cast<const uint32_t*>(out.contents);
   for (unsigned i = 0; i < 4; ++i)
-    check(actual[i] == expected[i], test, "boolean vector", i, actual[i], expected[i]);
+    check(actual[i] == expected[i], test, "output word", i, actual[i], expected[i]);
   return true;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 17)
+  if (argc != 18)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv\n"),
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -842,7 +842,9 @@ int main(int argc, char** argv) {
     ran = testStrictMul(c, argv[13], true) && ran;
     ran = testTables(c, argv[14]) && ran;
     ran = testLanes(c, argv[15]) && ran;
-    ran = testLocalCopyBoolVector(c, argv[16]) && ran;
+    ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
+    ran = testComputeWords(c, argv[17], "half arithmetic", 1,
+                           {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

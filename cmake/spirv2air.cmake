@@ -4,9 +4,23 @@ get_filename_component(SPIRV2AIR_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 if(NOT DEFINED SPIRV2AIR_BUILD_TRANSLATOR)
   set(SPIRV2AIR_BUILD_TRANSLATOR ON)
 endif()
-if(SPIRV2AIR_BUILD_TRANSLATOR AND NOT SPIRV2AIR_SPIRV_HEADERS_DIR)
-  find_path(SPIRV2AIR_SPIRV_HEADERS_DIR spirv/unified1/spirv.hpp
-            PATHS /opt/homebrew/include /usr/local/include REQUIRED)
+if(SPIRV2AIR_BUILD_TRANSLATOR AND NOT TARGET spirv2air)
+  if(NOT SPIRV2AIR_SPIRV_HEADERS_DIR)
+    find_path(SPIRV2AIR_SPIRV_HEADERS_DIR spirv/unified1/spirv.hpp
+              PATHS /opt/homebrew/include /usr/local/include)
+  endif()
+  set(s2a_spirv_header "${SPIRV2AIR_SPIRV_HEADERS_DIR}/spirv/unified1/spirv.hpp")
+  if(NOT EXISTS "${s2a_spirv_header}")
+    message(FATAL_ERROR "SPIRV-Headers were not found. "
+      "Set SPIRV2AIR_SPIRV_HEADERS_DIR to the SPIRV-Headers include directory.")
+  endif()
+  file(STRINGS "${s2a_spirv_header}" s2a_fma_enums
+    REGEX "^[ 	]*(OpFmaKHR|CapabilityFMAKHR)[ 	]*=")
+  if(NOT s2a_fma_enums MATCHES "OpFmaKHR[ 	]*=" OR
+     NOT s2a_fma_enums MATCHES "CapabilityFMAKHR[ 	]*=")
+    message(FATAL_ERROR "SPIRV-Headers at '${SPIRV2AIR_SPIRV_HEADERS_DIR}' do not support SPV_KHR_fma. "
+      "Set SPIRV2AIR_SPIRV_HEADERS_DIR to the include directory of a compatible release (e.g. vulkan-sdk-1.4.357.0).")
+  endif()
 endif()
 if(NOT DEFINED SPIRV2AIR_ENABLE_DIAGNOSTICS)
   set(SPIRV2AIR_ENABLE_DIAGNOSTICS ON)

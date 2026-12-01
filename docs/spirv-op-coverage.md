@@ -18,7 +18,9 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Function-local memory copy | `OpCopyMemory` | Copies between function-local objects of the same type. Memory operand masks must be omitted or `None`. |
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
-| Float GLSL | `FSign`, `Fma`, `Exp`, `Log`, `Pow` | Supported; Fma always uses a fused intrinsic |
+| Float GLSL | `FSign`, `Exp`, `Log`, `Pow` | Supported |
+| Half-precision conversions | `OpFConvert`, `OpConvertSToF`, `OpConvertUToF` | Supports scalar and vector binary16 conversion with round-to-nearest-even. |
+| Fused multiply-add | `OpFmaKHR`, GLSL.std.450 `Fma` | Uses the AIR fused intrinsic for 16-bit and 32-bit scalars and vector components. |
 | Fragment termination | `OpKill`, `OpTerminateInvocation` | Both end the invocation using Metal fragment discard. |
 | Normalized packing | Pack/Unpack Snorm/Unorm 4x8 and 2x16 | All eight, using AIR's pack/unpack intrinsics |
 | Half packing | `PackHalf2x16`, `UnpackHalf2x16` | Supported; IEEE binary16 conversion |

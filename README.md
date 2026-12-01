@@ -35,6 +35,8 @@ The GPU tests run on Apple-silicon Macs. iOS output has run on an iPhone through
 
 You need the Xcode command-line tools, CMake 3.20+, Ninja, SPIRV-Headers, and SPIRV-Tools (`spirv-as`, for the test fixtures). CMake does not download dependencies.
 
+The translator requires SPIRV-Headers with `spv::OpFmaKHR` and `spv::CapabilityFMAKHR`. The test assembler must support `SPV_KHR_fma`. SPIRV-Headers and SPIRV-Tools from the matching `vulkan-sdk-1.4.357.0` tags are verified. To select specific installations, pass `-DSPIRV2AIR_SPIRV_HEADERS_DIR=/path/to/SPIRV-Headers/include` and `-DSPIRV_AS=/path/to/spirv-as` when configuring.
+
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build

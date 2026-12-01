@@ -129,6 +129,7 @@ struct Decorations {
   bool bufferBlock = false, nonWritable = false;  // BufferBlock on a struct type; NonWritable on a variable
   bool noContraction = false;
   bool explicitMathMode = false;
+  bool unsupportedFPRounding = false;
 };
 struct MemberDecorations {
   std::vector<uint32_t> offset, builtin;
@@ -232,6 +233,8 @@ class Translator {
   }
   Value* cint(int64_t v) { return m_.constInt(i32_, v); }
   Value* shiftAmount(Value* v);
+  Value* convertNumeric(Value* value, Type* result, char resultKind, char sourceKind);
+  Value* fusedMultiplyAdd(Value* lhs, Value* rhs, Value* addend);
   Value* integerDivide(Value* x, Value* y, uint16_t op);
   Value* extendedInteger(const Inst& in);
   Value* extInst(const Inst& in);
@@ -404,6 +407,15 @@ bool isIntVector(const Type* t) {
   return t->kind == Type::Int || (t->kind == Type::Vector && t->elem->kind == Type::Int);
 }
 
+Type* scalarType(Type* t) { return t->kind == Type::Vector ? t->elem : t; }
+
+std::string numericTypeName(Type* t) {
+  const auto* scalar = scalarType(t);
+  const std::string prefix = t->kind == Type::Vector ? "v" + std::to_string(t->n) : "";
+  if (scalar->kind == Type::Int) return prefix + "i" + std::to_string(scalar->n);
+  return prefix + (scalar->kind == Type::Half ? "f16" : "f32");
+}
+
 // airbc interns +0.0 as a Null constant.
 bool isFloatBits(const Constant* c, float f) {
   uint32_t bits;
@@ -463,6 +475,7 @@ void Translator::decode() {
   }
 
   std::vector<uint32_t> root(bound, kNone);  // access chain -> its root variable
+  std::vector<const Inst*> decorationGroups;
   for (size_t i = 0; i < insts_.size(); ++i) {
     const Inst& in = insts_[i];
     switch (in.op) {
@@ -477,7 +490,7 @@ void Translator::decode() {
             c != spv::CapabilityInterpolationFunction && c != spv::CapabilityGroupNonUniform &&
             c != spv::CapabilityGroupNonUniformVote && c != spv::CapabilityStencilExportEXT &&
             c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
-            c != spv::CapabilityExpectAssumeKHR)
+            c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -538,6 +551,9 @@ void Translator::decode() {
       case spv::OpDecorate: {
         Decorations& d = decor_[in.operand(0)];
         switch (in.operand(1)) {
+          case spv::DecorationFPRoundingMode:
+            d.unsupportedFPRounding = in.operand(2) != spv::FPRoundingModeRTE;
+            break;
           case spv::DecorationFPFastMathMode:
             if (in.operand(2) != 0) fail("FPFastMathMode: only None is supported");
             // None forbids contracting this operation with its producers.
@@ -574,6 +590,9 @@ void Translator::decode() {
         }
         break;
       }
+      case spv::OpGroupDecorate:
+        decorationGroups.push_back(&in);
+        break;
       case spv::OpMemberDecorate: {
         MemberDecorations& d = memberDecor_[in.operand(0)];
         uint32_t member = in.operand(1);
@@ -650,6 +669,10 @@ void Translator::decode() {
         break;
       default: break;
     }
+  }
+  for (const Inst* group : decorationGroups) {
+    if (!decor_[group->operand(0)].unsupportedFPRounding) continue;
+    for (unsigned w = 2; w < group->wc; ++w) decor_[group->w[w]].unsupportedFPRounding = true;
   }
   // A pulled input reads its declared interpolation only where something loads it (or may, through a copy).
   if (!pulled_.empty())
@@ -1998,6 +2021,19 @@ Value* Translator::integerDivide(Value* x, Value* y, uint16_t op) {
   });
 }
 
+Value* Translator::convertNumeric(Value* value, Type* result, char resultKind, char sourceKind) {
+  const auto name = std::string("air.convert.") + resultKind + "." + numericTypeName(result) +
+                    "." + sourceKind + "." + numericTypeName(value->type);
+  return intrinsic(name, result, {value}, AttrClass::Pure);
+}
+
+Value* Translator::fusedMultiplyAdd(Value* lhs, Value* rhs, Value* addend) {
+  return perComponent({lhs, rhs, addend}, [&](const ValueList& values) {
+    return intrinsic("air.fma." + numericTypeName(values[0]->type), values[0]->type,
+                     values, AttrClass::Pure);
+  });
+}
+
 Value* Translator::extendedInteger(const Inst& in) {
   Value *x = val(in.operand(2)), *y = val(in.operand(3));
   Value* lo = perComponent({x, y}, [&](const ValueList& s) -> Value* {
@@ -2299,6 +2335,13 @@ void Translator::translate(const Inst& in) {
         cast(in.op == spv::OpConvertFToU ? FPToUI : FPToSI);
       }
       break;
+    case spv::OpFConvert:
+      if (decor_[res()].unsupportedFPRounding) fail("OpFConvert rounding mode");
+      if (rt()->kind == Type::Vector)
+        set(convertNumeric(op(2), rt(), 'f', 'f'));
+      else
+        cast(rt() == f16_ ? FPTrunc : FPExt);
+      break;
     case spv::OpQuantizeToF16:
       set(perComponent({op(2)}, [&](const ValueList& s) -> Value* {
         Value* rounded = b_->cast(FPExt, b_->cast(FPTrunc, s[0], f16_), f32_);
@@ -2308,8 +2351,15 @@ void Translator::translate(const Inst& in) {
         return b_->cast(BitCast, b_->select(tiny, b_->binop(And, raw, cint(0x80000000)), raw), f32_);
       }));
       break;
-    case spv::OpConvertSToF: cast(SIToFP); break;
-    case spv::OpConvertUToF: cast(UIToFP); break;
+    case spv::OpConvertSToF:
+    case spv::OpConvertUToF: {
+      const bool sign = in.op == spv::OpConvertSToF;
+      if (scalarType(rt()) == f16_)
+        set(convertNumeric(op(2), rt(), 'f', sign ? 's' : 'u'));
+      else
+        cast(sign ? SIToFP : UIToFP);
+      break;
+    }
     case spv::OpBitcast:
       if (op(2)->type == rt()) set(op(2));
       else cast(BitCast);
@@ -2376,6 +2426,10 @@ void Translator::translate(const Inst& in) {
       break;
 
     // ---- extended, images, atomics
+    case spv::OpFmaKHR:
+      if (in.wc != 6) fail("invalid OpFmaKHR");
+      set(fusedMultiplyAdd(op(2), op(3), op(4)));
+      break;
     case spv::OpExtInst:
       // KeepBranch: the conditional branch that ends this block stays a branch through simplifyCfg (kBrKeep).
       // A caller asks for it where a value must reach the backend through its own block and a phi rather than a
@@ -2580,9 +2634,7 @@ Value* Translator::extInst(const Inst& in) {
         return b_->select(active, sign, m_.constFloat(0));
       });
     case GLSLstd450Fma:
-      return perComponent({a(0), a(1), a(2)}, [&](const ValueList& s) {
-        return intrinsic("air.fma.f32", f32_, s, AttrClass::Pure);
-      });
+      return fusedMultiplyAdd(a(0), a(1), a(2));
     case GLSLstd450Exp:
       return fast("exp", {a(0)});
     case GLSLstd450Log:

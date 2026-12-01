@@ -70,6 +70,18 @@ install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/spirv2air)
 
 if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   find_program(SPIRV_AS spirv-as REQUIRED)
+  set(s2a_fma_probe "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/spirv2air-fma-probe.spv")
+  execute_process(
+    COMMAND "${SPIRV_AS}" --target-env vulkan1.3
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/compute/half_arithmetic.comp.spvasm" -o "${s2a_fma_probe}"
+    RESULT_VARIABLE s2a_fma_result ERROR_VARIABLE s2a_fma_error
+    OUTPUT_QUIET ERROR_STRIP_TRAILING_WHITESPACE)
+  file(REMOVE "${s2a_fma_probe}")
+  if(NOT s2a_fma_result STREQUAL "0")
+    message(FATAL_ERROR "spirv-as at '${SPIRV_AS}' could not assemble the SPV_KHR_fma test fixture "
+      "(${s2a_fma_result}). Set SPIRV_AS to a compatible spirv-as (e.g. from vulkan-sdk-1.4.357.0).\n"
+      "${s2a_fma_error}")
+  endif()
   function(assemble name source environment)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/test-data/${name}.spv")
     add_custom_command(OUTPUT "${output}"
@@ -85,6 +97,8 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(bits compute/bits.spvasm vulkan1.1)
   assemble(ieee compute/ieee.spvasm vulkan1.1)
   assemble(half_constants compute/half_constants.comp.spvasm vulkan1.3)
+  assemble(half_arithmetic compute/half_arithmetic.comp.spvasm vulkan1.3)
+  assemble(grouped_half_rounding frag/grouped_half_rounding.frag.spvasm vulkan1.3)
   assemble(pack compute/pack.spvasm vulkan1.1)
   assemble(strictmul compute/strictmul.spvasm vulkan1.1)
   assemble(strictmul_none compute/strictmul_none.spvasm spv1.3)
@@ -144,16 +158,17 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
                ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV} ${strict_math_SPV} ${strict_fma_SPV})
-  add_custom_target(test_data ALL DEPENDS ${fragment_terminate_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
+  add_custom_target(test_data ALL DEPENDS ${grouped_half_rounding_SPV} ${fragment_terminate_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${half_arithmetic_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
                                    ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV})
   add_executable(cpu_tests tests/cpu_tests.cpp)
+  target_include_directories(cpu_tests PRIVATE "${SPIRV2AIR_SPIRV_HEADERS_DIR}")
   target_link_libraries(cpu_tests PRIVATE spirv2air airkit)
   add_dependencies(cpu_tests test_data)
-  add_test(NAME cpu_tests COMMAND cpu_tests ${TEST_SPV} ${intnoflat_SPV})
+  add_test(NAME cpu_tests COMMAND cpu_tests ${TEST_SPV} ${intnoflat_SPV} ${grouped_half_rounding_SPV})
   set_tests_properties(cpu_tests PROPERTIES LABELS CPU)
   add_executable(feedback_cpu tests/feedback_cpu.cpp)
   target_link_libraries(feedback_cpu PRIVATE spirv2air)
@@ -239,6 +254,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     execute_process(COMMAND xcrun -sdk iphoneos --find metal-objdump OUTPUT_VARIABLE s2a_objdump
       OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE s2a_objdump_result)
     if(s2a_validate_result EQUAL 0 AND s2a_objdump_result EQUAL 0)
+      add_test(NAME apple_tools_half_arithmetic COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${half_arithmetic_SPV}
+        "-DEXPECT=air[.]fma[.]f16"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-half-arithmetic
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_half_arithmetic PROPERTIES LABELS CPU)
       add_test(NAME apple_tools_half_constants COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${half_constants_SPV}
         "-DEXPECT=half 0xH3E00.*half 0xHB800.*half 0xH0001.*half 0xH8000.*half 0xH7C00.*half 0xHFC00.*half 0xH7E00.*half 0xHFE00"
@@ -328,7 +350,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME fold_gpu COMMAND fold_gpu)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
-             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV})
+             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})

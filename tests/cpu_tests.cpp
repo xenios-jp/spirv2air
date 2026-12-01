@@ -1,5 +1,6 @@
 // CPU translation and configuration checks over hand-written SPIR-V fixtures.
 #include <spirv2air.h>
+#include <spirv/unified1/spirv.hpp>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -63,10 +64,31 @@ static const HeaderExpectation kHeaders[] = {
     {spirv2air::Platform::IOSSimulator, 0, 0, "010002000800008712000000", "0200070003000100"},
     {spirv2air::Platform::IOSSimulator, 26, 0, "01000200090000871a000000", "0200080003000100"},
 };
+static void testGroupedHalfRounding(const char* path) {
+  auto words = read(path);
+  spirv2air::Options options;
+  options.directBindings = true;
+  const auto rtz = run(words, options);
+  check(!rtz.ok() && rtz.error == "OpFConvert rounding mode",
+        "reject grouped RTZ on half conversion: " + rtz.error);
+  for (size_t p = 5; p < words.size(); p += words[p] >> 16) {
+    if ((words[p] & 0xffffu) == spv::OpDecorate && (words[p] >> 16) == 4 &&
+        words[p + 2] == spv::DecorationFPRoundingMode && words[p + 3] == spv::FPRoundingModeRTZ) {
+      words[p + 3] = spv::FPRoundingModeRTE;
+      const auto rte = run(words, options);
+      check(rte.ok(), "accept grouped RTE on half conversion: " + rte.error);
+      return;
+    }
+  }
+  check(false, "find the RTZ decoration in the grouped half conversion fixture");
+}
+
 int main(int argc, char** argv) {
-  if (argc != 29) return 2;  // 27 translating fixtures, then integer input without Flat.
+  if (argc != 30) return 2;
+  const int intNoFlatIndex = argc - 2;
+  testGroupedHalfRounding(argv[argc - 1]);
   std::vector<std::vector<uint32_t>> fixtures;
-  for (int i = 1; i < argc - 1; ++i) {
+  for (int i = 1; i < intNoFlatIndex; ++i) {
     auto w = read(argv[i]); check(!w.empty(), "read fixture");
     fixtures.push_back(w);
     spirv2air::Options o;
@@ -96,7 +118,7 @@ int main(int argc, char** argv) {
     check(changed && !result.ok() && result.error.find("FPFastMathMode") != std::string::npos,
           "reject unsupported fast math mask " + std::to_string(mask));
   }
-  auto noFlat = run(read(argv[argc - 1]));
+  auto noFlat = run(read(argv[intNoFlatIndex]));
   check(!noFlat.ok() && noFlat.error.find("without Flat") != std::string::npos,
         "reject integer fragment input without Flat");
   check(!run({}).ok(), "reject empty input");
