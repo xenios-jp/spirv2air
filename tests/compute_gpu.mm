@@ -794,6 +794,37 @@ bool testAtomicExtra(const Context& c, const char* path) {
   return true;
 }
 
+bool testHlslCounter(const Context& c, const char* path) {
+  const char* test = "HLSL CounterBuffer";
+  constexpr unsigned outputSlot = 4, counterSlot = 7;
+  spirv2air::Options options;
+  options.bindings = {{0, 0, outputSlot, 0}, {0, 1, counterSlot, 0}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+
+  const uint32_t initialCount = 2;
+  const uint32_t initialOutput[] = {31, 32, 33, 34};
+  id<MTLBuffer> counter = makeBuffer(c, &initialCount, sizeof(initialCount));
+  id<MTLBuffer> output = makeBuffer(c, initialOutput, sizeof(initialOutput));
+  if (!counter || !output) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:output offset:0 atIndex:outputSlot];
+  [encoder setBuffer:counter offset:0 atIndex:counterSlot];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const uint32_t count = *static_cast<const uint32_t*>(counter.contents);
+  check(count == 3, test, "counter", 0, count, 3);
+  constexpr uint32_t expected[] = {31, 32, 77, 34};
+  const auto* actual = static_cast<const uint32_t*>(output.contents);
+  for (unsigned i = 0; i < 4; ++i)
+    check(actual[i] == expected[i], test, "output word", i, actual[i], expected[i]);
+  return true;
+}
+
 bool testComputeWords(const Context& c, const char* path, const char* test, unsigned groups,
                       const std::array<uint32_t, 4>& expected, spirv2air::Options options = {}) {
   options.bindings = {{0, 0, 0, 0}};
@@ -818,10 +849,10 @@ bool testComputeWords(const Context& c, const char* path, const char* test, unsi
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 20)
+  if (argc != 21)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv\n"),
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv hlsl_counter.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -844,11 +875,12 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testComputeWords(c, argv[argc - 2], "replicated composites", 1, {14, 60, 22, 22}) && ran;
-    ran = testComputeWords(c, argv[argc - 1], "default device index", 4, {37, 38, 39, 40}) && ran;
+    ran = testComputeWords(c, argv[argc - 3], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 2], "default device index", 4, {37, 38, 39, 40}) && ran;
     spirv2air::Options deviceOptions;
     deviceOptions.deviceIndex = 7;
-    ran = testComputeWords(c, argv[argc - 1], "device index seven", 4, {44, 45, 46, 47}, deviceOptions) && ran;
+    ran = testComputeWords(c, argv[argc - 2], "device index seven", 4, {44, 45, 46, 47}, deviceOptions) && ran;
+    ran = testHlslCounter(c, argv[argc - 1]) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

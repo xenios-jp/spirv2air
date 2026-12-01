@@ -35,6 +35,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Image extraction/LOD | `OpImage`; `OpImageQueryLod` | Supported; LOD query on 2D sampled images |
 | Atomic RMW | Add/sub, and/or/xor, signed/unsigned min/max, exchange | 32-bit operations; unsupported ordering/scope is rejected. Relaxed exchange also supports fragment storage buffers. |
 | Additional atomics | Load/store, integer increment/decrement, strong compare/exchange | Supported on device buffers and compute Workgroup memory; relaxed ordering |
+| HLSL counter association | `OpDecorateId CounterBuffer` | The counter uses its own SPIR-V descriptor and ordinary buffer instructions. Its association does not change the binding layout. |
 | Control barriers | Workgroup/subgroup execution, uniform/workgroup/cross-workgroup/image memory flags | Supported in compute, including combined flags |
 | Subgroup vote | `OpGroupNonUniformAny` at Subgroup scope | Supported as `air.simd_any`; checked in a pixel shader against MSL (`tests/centroid_gpu.mm`). `OpGroupNonUniformAll`, `AllEqual` and the other group operations are not implemented |
 | Memory barriers | `OpMemoryBarrier`, non-relaxed atomic ordering | Explicitly rejected: standalone fences need a newer target |

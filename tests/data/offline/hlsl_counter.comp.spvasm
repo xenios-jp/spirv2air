@@ -1,0 +1,41 @@
+; Increment a separately bound HLSL counter and write at the old counter index.
+               OpCapability Shader
+               OpExtension "SPV_GOOGLE_hlsl_functionality1"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %array ArrayStride 4
+               OpDecorate %data BufferBlock
+               OpDecorate %count BufferBlock
+               OpMemberDecorate %data 0 Offset 0
+               OpMemberDecorate %count 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+               OpDecorate %counter DescriptorSet 0
+               OpDecorate %counter Binding 1
+               OpDecorateId %output CounterBuffer %counter
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+        %four = OpConstant %uint 4
+        %seed = OpConstant %uint 77
+       %array = OpTypeArray %uint %four
+        %data = OpTypeStruct %array
+       %count = OpTypeStruct %uint
+     %data_ty = OpTypePointer Uniform %data
+    %count_ty = OpTypePointer Uniform %count
+     %word_ty = OpTypePointer Uniform %uint
+     %counter = OpVariable %count_ty Uniform
+      %output = OpVariable %data_ty Uniform
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+         %ptr = OpAccessChain %word_ty %counter %zero
+       %index = OpAtomicIAdd %uint %ptr %one %zero %one
+     %address = OpAccessChain %word_ty %output %zero %index
+               OpStore %address %seed
+               OpReturn
+               OpFunctionEnd

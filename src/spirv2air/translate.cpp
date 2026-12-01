@@ -554,6 +554,11 @@ void Translator::decode() {
           default: fail("execution mode " + std::to_string(in.operand(1)));
         }
         break;
+      case spv::OpDecorateId:
+        // CounterBuffer 记录资源与计数器的关联，实际访问由显式指令完成。
+        if (in.wc >= 3 && in.operand(1) == spv::DecorationCounterBuffer && in.wc != 4)
+          fail("invalid CounterBuffer decoration");
+        break;
       case spv::OpDecorate: {
         Decorations& d = decor_[in.operand(0)];
         switch (in.operand(1)) {
