@@ -165,6 +165,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(subgroup_float_arithmetic compute/subgroup_float_arithmetic.comp.spvasm vulkan1.3)
   assemble(subgroup_compute_builtins compute/subgroup_builtins.comp.spvasm vulkan1.3)
   assemble(private_fence compute/private_fence.comp.spvasm vulkan1.3)
+  assemble(vulkan_local_fence compute/vulkan_local_fence.comp.spvasm vulkan1.3)
   assemble(workgroup_fence compute/workgroup_fence.comp.spvasm vulkan1.3)
   assemble(entry_fence compute/entry_fence.comp.spvasm vulkan1.3)
   assemble(float_preserve compute/float_preserve.comp.spvasm vulkan1.3)
@@ -198,7 +199,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
-                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${shared_fence_reject_SPV}
+                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${shared_fence_reject_SPV} ${vulkan_local_fence_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
                                    ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
                                    ${vertex_outputs_SPV} ${per_vertex_point_size_SPV}
@@ -338,6 +339,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     set_tests_properties(cpu_vertex_outputs cpu_per_vertex_point_size PROPERTIES LABELS CPU)
     add_test(NAME cpu_private_fence COMMAND spirv2air_cli ${private_fence_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/private-fence.metallib)
+    add_test(NAME cpu_vulkan_local_fence COMMAND spirv2air_cli ${vulkan_local_fence_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/vulkan-local-fence.metallib)
+    set_tests_properties(cpu_vulkan_local_fence PROPERTIES LABELS CPU)
     add_test(NAME cpu_workgroup_fence COMMAND spirv2air_cli ${workgroup_fence_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/workgroup-fence.metallib --buffer 0:0:0)
     add_test(NAME cpu_reject_shared_fence COMMAND ${CMAKE_COMMAND}

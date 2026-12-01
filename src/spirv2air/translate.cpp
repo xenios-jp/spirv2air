@@ -341,6 +341,7 @@ class Translator {
   }
   uint32_t localSize_[3] = {1, 1, 1};
   bool logicalGLSL450_ = false;
+  bool localVulkanMemoryModel_ = false;
   bool resourceFreeFences_ = true;
   bool explicitFloatMode_ = false;
   const uint32_t* redundantEntryFence_ = nullptr;
@@ -537,6 +538,7 @@ void Translator::decode() {
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
             c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
+            c != spv::CapabilityVulkanMemoryModel &&
             c != spv::CapabilitySignedZeroInfNanPreserve &&
             c != spv::CapabilityGroupNonUniformBallot && c != spv::CapabilityGroupNonUniformArithmetic)
           fail("capability " + std::to_string(c));
@@ -566,6 +568,9 @@ void Translator::decode() {
       case spv::OpMemoryModel:
         logicalGLSL450_ = in.wc == 3 && in.operand(0) == spv::AddressingModelLogical &&
                           in.operand(1) == spv::MemoryModelGLSL450;
+        localVulkanMemoryModel_ = in.wc == 3 && in.operand(1) == spv::MemoryModelVulkan;
+        if (localVulkanMemoryModel_ && in.operand(0) != spv::AddressingModelLogical)
+          fail("unsupported Vulkan memory model addressing");
         break;
       case spv::OpExecutionMode:
         switch (in.operand(1)) {
@@ -721,6 +726,9 @@ void Translator::decode() {
         break;
       case spv::OpVariable:
         varType_[in.operand(1)] = in.operand(0);
+        if (localVulkanMemoryModel_ && !functionBegin_ &&
+            in.operand(2) != spv::StorageClassPrivate && in.operand(2) != spv::StorageClassInput)
+          fail("Vulkan memory model with shared memory or resources");
         if (!functionBegin_) globals_.push_back(in.operand(1));
         if (!functionBegin_ && in.operand(2) != spv::StorageClassPrivate &&
             in.operand(2) != spv::StorageClassInput)
@@ -782,6 +790,8 @@ void Translator::decode() {
       if (auto it = pulled_.find(root[p] != kNone ? root[p] : p); it != pulled_.end()) it->second = true;
     }
   if (entryId_ == kNone || !functionBegin_ || !functionEnd_) fail("no entry point");
+  if (localVulkanMemoryModel_ && !compute())
+    fail("Vulkan memory model requires a compute entry point");
   for (const auto& [target, flags] : floatMathDefaults) {
     const auto& scalar = type(target);
     if (scalar.op != spv::OpTypeFloat || (scalar.count != 16 && scalar.count != 32))
@@ -3011,17 +3021,19 @@ void Translator::translate(const Inst& in) {
       break;
     case spv::OpMemoryBarrier: {
       if (in.w == redundantEntryFence_) break;
-      if (compute() && logicalGLSL450_ && in.wc == 3) {
+      if (compute() && (logicalGLSL450_ || localVulkanMemoryModel_) && in.wc == 3) {
         const uint32_t scope = constU32(in.operand(0));
         const uint32_t semantics = constU32(in.operand(1));
         if (scope == spv::ScopeDevice || scope == spv::ScopeWorkgroup) {
           // With only invocation-private data, the barrier has no memory accesses to order between invocations.
-          if (resourceFreeFences_ && (semantics & spv::MemorySemanticsAcquireReleaseMask) &&
+          if (logicalGLSL450_ && resourceFreeFences_ &&
+              (semantics & spv::MemorySemanticsAcquireReleaseMask) &&
               !(semantics & ~kGLSLFenceSemantics))
             break;
           const uint32_t* next = in.w + in.wc;
-          // The following workgroup control barrier already orders memory accesses with the same scope and semantics.
-          if (scope == spv::ScopeWorkgroup && semantics == kWorkgroupFence && words_ + count_ - next >= 4 &&
+          // WorkgroupMemory is shared only within the workgroup, even with Device memory scope.
+          // The following control barrier already orders these accesses.
+          if (semantics == kWorkgroupFence && words_ + count_ - next >= 4 &&
               next[0] == ((4u << 16) | spv::OpControlBarrier) &&
               constU32(next[1]) == spv::ScopeWorkgroup && constU32(next[2]) == spv::ScopeWorkgroup &&
               constU32(next[3]) == kWorkgroupFence)

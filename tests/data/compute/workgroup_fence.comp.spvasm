@@ -15,6 +15,7 @@
         %bool = OpTypeBool
         %uint = OpTypeInt 32 0
         %zero = OpConstant %uint 0
+      %device = OpConstant %uint 1
           %wg = OpConstant %uint 2
         %four = OpConstant %uint 4
       %offset = OpConstant %uint 64
@@ -39,7 +40,7 @@
        %value = OpIAdd %uint %lane %base
       %target = OpAccessChain %slotTy %scratch %lane
                OpStore %target %value
-               OpMemoryBarrier %wg %semantics
+               OpMemoryBarrier %device %semantics
                OpControlBarrier %wg %wg %semantics
         %emit = OpULessThan %bool %lane %four
                OpSelectionMerge %done None
