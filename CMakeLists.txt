@@ -134,18 +134,21 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(forward_vert frag/forward.vert.spvasm vulkan1.1)
   assemble(fetchstate fc/fetchstate.frag.spvasm vulkan1.1)
   assemble(tilecull tilecull/tilecull.vert.spvasm vulkan1.1)
+  assemble(offline_local_copy offline/local_copy.comp.spvasm vulkan1.3)
+  assemble(local_copy_alignment compute/local_copy_alignment.comp.spvasm vulkan1.3)
+  assemble(local_copy_bool_vector compute/local_copy_bool_vector.comp.spvasm vulkan1.3)
   assemble(offline_expect_assume offline/expect_assume.comp.spvasm vulkan1.3)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
   set(TEST_SPV ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${dispatch_SPV}
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
                ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV} ${strict_math_SPV} ${strict_fma_SPV})
-  add_custom_target(test_data ALL DEPENDS ${fragment_terminate_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
+  add_custom_target(test_data ALL DEPENDS ${fragment_terminate_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
-                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV})
+                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV})
   add_executable(cpu_tests tests/cpu_tests.cpp)
   target_link_libraries(cpu_tests PRIVATE spirv2air airkit)
   add_dependencies(cpu_tests test_data)
@@ -216,6 +219,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_expect_assume_translate COMMAND spirv2air_cli ${offline_expect_assume_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/expect-assume.metallib --buffer 0:0:0)
     set_tests_properties(cpu_expect_assume_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_local_copy_translate COMMAND spirv2air_cli ${offline_local_copy_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/local-copy.metallib --buffer 0:0:0)
+    set_tests_properties(cpu_local_copy_translate PROPERTIES LABELS CPU)
     add_test(NAME cpu_fragment_terminate COMMAND spirv2air_cli ${fragment_terminate_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/fragment-terminate.metallib)
     set_tests_properties(cpu_fragment_terminate PROPERTIES LABELS CPU)
@@ -232,6 +238,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     execute_process(COMMAND xcrun -sdk iphoneos --find metal-objdump OUTPUT_VARIABLE s2a_objdump
       OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE s2a_objdump_result)
     if(s2a_validate_result EQUAL 0 AND s2a_objdump_result EQUAL 0)
+      add_test(NAME apple_tools_local_copy_alignment COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${local_copy_alignment_SPV}
+        "-DEXPECT=load i1, [^\r\n]* align 1[\r\n]+[ \t]*store i1 [^\r\n]* align 1[\r\n]"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-local-copy-alignment
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_local_copy_alignment PROPERTIES LABELS CPU)
       add_test(NAME apple_tools_ios COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${ids_SPV} -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools
@@ -307,7 +320,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME fold_gpu COMMAND fold_gpu)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
-             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV})
+             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})

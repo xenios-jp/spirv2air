@@ -15,6 +15,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Classification | `OpIsInf`; `OpIsNan` | Supported |
 | Compiler hints | `OpAssumeTrueKHR`, `OpExpectKHR` | The assumption is ignored and the expected-value hint returns the original input. |
 | Selection/copy | Vector/scalar `OpSelect`, `OpCopyObject`; `OpCopyLogical` | Supported |
+| Function-local memory copy | `OpCopyMemory` | Copies between function-local objects of the same type. Memory operand masks must be omitted or `None`. |
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
 | Float GLSL | `FSign`, `Fma`, `Exp`, `Log`, `Pow` | Supported; Fma always uses a fused intrinsic |

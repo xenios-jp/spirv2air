@@ -793,13 +793,36 @@ bool testAtomicExtra(const Context& c, const char* path) {
   return true;
 }
 
+bool testLocalCopyBoolVector(const Context& c, const char* path) {
+  const char* test = "local boolean vector copy";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+  const uint32_t initial[4] = {};
+  id<MTLBuffer> out = makeBuffer(c, initial, sizeof(initial));
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:out offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const uint32_t expected[] = {7, 4, 13, 1};
+  const auto* actual = static_cast<const uint32_t*>(out.contents);
+  for (unsigned i = 0; i < 4; ++i)
+    check(actual[i] == expected[i], test, "boolean vector", i, actual[i], expected[i]);
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 16)
+  if (argc != 17)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv\n"),
+                           "tables.spv lanes.spv local_copy_bool_vector.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -819,6 +842,7 @@ int main(int argc, char** argv) {
     ran = testStrictMul(c, argv[13], true) && ran;
     ran = testTables(c, argv[14]) && ran;
     ran = testLanes(c, argv[15]) && ran;
+    ran = testLocalCopyBoolVector(c, argv[16]) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

@@ -1,0 +1,53 @@
+; 将局部数组复制到同类型的结构体成员。
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %workgroup %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %workgroup BuiltIn WorkgroupId
+               OpDecorate %outArray ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %uint3 = OpTypeVector %uint 3
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+        %four = OpConstant %uint 4
+        %seed = OpConstant %uint 37
+     %outArray = OpTypeArray %uint %four
+      %inArray = OpTypeArray %uint %two
+        %block = OpTypeStruct %outArray
+      %wrapper = OpTypeStruct %inArray
+        %input = OpTypePointer Input %uint3
+     %blockPtr = OpTypePointer StorageBuffer %block
+      %wordPtr = OpTypePointer StorageBuffer %uint
+     %arrayPtr = OpTypePointer Function %inArray
+   %wrapperPtr = OpTypePointer Function %wrapper
+  %variablePtr = OpTypePointer Function %uint
+    %workgroup = OpVariable %input Input
+       %output = OpVariable %blockPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+      %source = OpVariable %arrayPtr Function
+        %copy = OpVariable %wrapperPtr Function
+       %group = OpLoad %uint3 %workgroup
+       %index = OpCompositeExtract %uint %group 0
+        %data = OpCompositeConstruct %inArray %seed %index
+               OpStore %source %data
+      %member = OpAccessChain %arrayPtr %copy %zero
+               OpCopyMemory %member %source
+        %lhsP = OpAccessChain %variablePtr %member %zero
+        %rhsP = OpAccessChain %variablePtr %member %one
+         %lhs = OpLoad %uint %lhsP
+         %rhs = OpLoad %uint %rhsP
+       %value = OpIAdd %uint %lhs %rhs
+     %address = OpAccessChain %wordPtr %output %zero %index
+               OpStore %address %value
+               OpReturn
+               OpFunctionEnd

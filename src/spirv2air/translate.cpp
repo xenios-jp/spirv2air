@@ -143,6 +143,7 @@ struct Pointer {
   Value* offset = nullptr;    // Buffer: i64 byte offset from ptr
   unsigned addrSpace = 0;     // Buffer
   uint32_t variable = kNone;  // the root OpVariable
+  Value* boolVectorIndex = nullptr;  // 非空时，ptr 指向包含该分量的布尔向量。
   // FunctionConstant: the uint4 constant is member 0 of the block; component selects one element (-1: all four), by
   // the constant index fcComponent or, when that is negative, the dynamic index fcIndex (null: all four).
   int fcComponent = -1;
@@ -620,12 +621,17 @@ void Translator::decode() {
       case spv::OpLabel:
         if (in.operand(0) < bound) labels_[in.operand(0)] = true;
         break;
+      case spv::OpCopyObject:
+      case spv::OpCopyLogical:
       case spv::OpAccessChain:
       case spv::OpInBoundsAccessChain: {
         uint32_t base = in.operand(2);
         root[in.operand(1)] = root[base] != kNone ? root[base] : base;
         break;
       }
+      case spv::OpCopyMemory:
+        if (in.wc < 3 || in.operand(0) >= bound || in.operand(1) >= bound) fail("invalid OpCopyMemory");
+        [[fallthrough]];
       case spv::OpStore: {
         uint32_t p = in.operand(0);
         stored_[root[p] != kNone ? root[p] : p] = true;
@@ -1702,9 +1708,26 @@ Value* Translator::functionConstant(uint32_t binding) {
   return b_->load(g->valueType, g, 16);
 }
 
+// Private and threadgroup pointers follow the LLVM layout of their value type.
+unsigned localAlignment(const Type* t) {
+  if (t->kind == Type::Half) return 2;
+  if (t->kind == Type::Int) return std::min(4u, (t->n + 7) / 8);
+  if (t->kind == Type::Array || t->kind == Type::Vector) return localAlignment(t->elem);
+  if (t->kind == Type::Struct) {
+    unsigned alignment = 1;
+    for (const Type* member : t->elems) alignment = std::max(alignment, localAlignment(member));
+    return alignment;
+  }
+  return 4;
+}
+
 Value* Translator::load(const Pointer& p) {
   switch (p.kind) {
-    case Pointer::Private: return b_->load(llvmType(p.type), p.ptr, 4);
+    case Pointer::Private: {
+      Type* t = p.boolVectorIndex ? p.ptr->type->elem : llvmType(p.type);
+      Value* value = b_->load(t, p.ptr, localAlignment(t));
+      return p.boolVectorIndex ? b_->extractElement(value, p.boolVectorIndex) : value;
+    }
     case Pointer::Buffer: return loadBuffer(p.type, p.ptr, p.addrSpace, p.offset);
     case Pointer::Resource: return loadResource(p);
     case Pointer::Attachment: return main_->args[attachmentArgs_.at(p.variable)];
@@ -1721,7 +1744,14 @@ Value* Translator::load(const Pointer& p) {
 
 void Translator::store(const Pointer& p, Value* v) {
   switch (p.kind) {
-    case Pointer::Private: b_->store(v, p.ptr, 4); return;
+    case Pointer::Private:
+      if (p.boolVectorIndex) {
+        Type* t = p.ptr->type->elem;
+        Value* vector = b_->load(t, p.ptr, localAlignment(t));
+        v = b_->insertElement(vector, v, p.boolVectorIndex);
+      }
+      b_->store(v, p.ptr, localAlignment(v->type));
+      return;
     case Pointer::Buffer: {
       const SType& t = type(p.type);
       if (t.op != spv::OpTypeInt && t.op != spv::OpTypeFloat && t.op != spv::OpTypeVector) fail("aggregate store");
@@ -1744,13 +1774,18 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
         gidx.push_back(cint(m));
         t = st.members.at(m);
       } else if (st.op == spv::OpTypeArray || st.op == spv::OpTypeVector) {
-        gidx.push_back(val(idx[k]));
+        Value* index = val(idx[k]);
+        if (base.addrSpace != 3 && st.op == spv::OpTypeVector && st.llvm->elem == i1_)
+          r.boolVectorIndex = index;
+        else
+          gidx.push_back(index);
         t = st.elem;
       } else {
         fail("access chain into type op " + std::to_string(st.op));
       }
     }
-    r.ptr = b_->gep(llvmType(base.type), base.ptr, gidx, true);
+    if (!r.boolVectorIndex || gidx.size() > 1)
+      r.ptr = b_->gep(llvmType(base.type), base.ptr, gidx, true);
   } else if (base.kind == Pointer::Buffer) {
     Value* off = base.offset;
     for (unsigned k = 0; k < n; ++k) {
@@ -2024,6 +2059,21 @@ void Translator::translate(const Inst& in) {
           decor_[ptrs_[in.operand(2)].variable].builtin == spv::BuiltInSampleId) sampleIdLoads_.insert(res());
       break;
     case spv::OpStore: store(ptrs_[in.operand(0)], op(1)); break;
+    case spv::OpCopyMemory: {
+      if (in.wc > 5 || (in.wc > 3 && in.operand(2) != spv::MemoryAccessMaskNone) ||
+          (in.wc == 5 && in.operand(3) != spv::MemoryAccessMaskNone))
+        fail("unsupported OpCopyMemory memory operands");
+      const Pointer& target = ptrs_[in.operand(0)];
+      const Pointer& source = ptrs_[in.operand(1)];
+      if (target.kind != Pointer::Private || source.kind != Pointer::Private ||
+          target.variable == kNone || source.variable == kNone ||
+          type(varType_[target.variable]).storage != spv::StorageClassFunction ||
+          type(varType_[source.variable]).storage != spv::StorageClassFunction ||
+          target.type != source.type || target.addrSpace != 0)
+        fail("OpCopyMemory requires matching function-local pointers");
+      store(target, load(source));
+      break;
+    }
     case spv::OpAccessChain:
     case spv::OpInBoundsAccessChain:
       ptrs_[res()] = accessChain(ptrs_[in.operand(2)], in.w + 4, in.wc - 4u);
