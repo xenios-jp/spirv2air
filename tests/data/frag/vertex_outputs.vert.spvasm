@@ -1,0 +1,42 @@
+; 用独立变量输出位置、点大小和裁剪距离。
+               OpCapability Shader
+               OpCapability ClipDistance
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main "main" %vertex %position %size %clip
+               OpDecorate %vertex BuiltIn VertexIndex
+               OpDecorate %position BuiltIn Position
+               OpDecorate %size BuiltIn PointSize
+               OpDecorate %clip BuiltIn ClipDistance
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+       %float4 = OpTypeVector %float 4
+       %uzero = OpConstant %uint 0
+        %uone = OpConstant %uint 1
+        %zero = OpConstant %float 0
+         %one = OpConstant %float 1
+        %four = OpConstant %float 4
+     %minusOne = OpConstant %float -1
+         %center = OpConstantComposite %float4 %zero %zero %zero %one
+         %distTy = OpTypeArray %float %uone
+         %inTy = OpTypePointer Input %uint
+      %outVec = OpTypePointer Output %float4
+     %outSize = OpTypePointer Output %float
+     %outClip = OpTypePointer Output %distTy
+       %vertex = OpVariable %inTy Input
+     %position = OpVariable %outVec Output
+         %size = OpVariable %outSize Output
+         %clip = OpVariable %outClip Output
+         %main = OpFunction %void None %fn
+        %entry = OpLabel
+           %id = OpLoad %uint %vertex
+        %first = OpIEqual %bool %id %uzero
+            %d = OpSelect %float %first %one %minusOne
+         %dist = OpCompositeConstruct %distTy %d
+               OpStore %position %center
+               OpStore %size %four
+               OpStore %clip %dist
+               OpReturn
+               OpFunctionEnd

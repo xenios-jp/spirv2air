@@ -126,7 +126,7 @@ struct SType {
 
 struct Decorations {
   uint32_t builtin = kNone, location = kNone, binding = kNone, set = kNone, stride = 0;
-  uint32_t attachment = kNone;
+  uint32_t attachment = kNone, colorIndex = 0;
   bool invariant = false, centroid = false, flat = false, noperspective = false, sample = false;
   bool bufferBlock = false, nonWritable = false;  // BufferBlock on a struct type; NonWritable on a variable
   bool noContraction = false;
@@ -135,6 +135,7 @@ struct Decorations {
 };
 struct MemberDecorations {
   std::vector<uint32_t> offset, builtin;
+  std::set<uint32_t> invariant;
   bool nonWritable = false;
 };
 
@@ -600,6 +601,10 @@ void Translator::decode() {
             break;
           case spv::DecorationInputAttachmentIndex: d.attachment = in.operand(2); break;
           case spv::DecorationLocation: d.location = in.operand(2); break;
+          case spv::DecorationIndex:
+            if (in.wc != 4 || in.operand(2) > 1) fail("invalid fragment color index");
+            d.colorIndex = in.operand(2);
+            break;
           case spv::DecorationBinding: d.binding = in.operand(2); break;
           case spv::DecorationDescriptorSet: d.set = in.operand(2); break;
           case spv::DecorationArrayStride: d.stride = in.operand(2); break;
@@ -639,6 +644,7 @@ void Translator::decode() {
         switch (in.operand(2)) {
           case spv::DecorationOffset: d.offset[member] = in.operand(3); break;
           case spv::DecorationBuiltIn: d.builtin[member] = in.operand(3); break;
+          case spv::DecorationInvariant: d.invariant.insert(member); break;
           case spv::DecorationNonWritable: d.nonWritable = true; break;
           case spv::DecorationRestrict:
           case spv::DecorationCoherent:  // the ZPD counter: device-scope atomics are its only accesses
@@ -900,6 +906,8 @@ void Translator::buildSignature() {
            fragDepth = kNone, fragStencil = kNone, sampleMask = kNone, sampleMaskIn = kNone, sampleId = kNone,
            samplePosition = kNone,
            zpdCounter = kNone, linearBarycentric = kNone, rasterOrdered = kNone;
+  uint32_t secondaryColor = kNone;
+  uint32_t positionOutput = kNone, pointSizeOutput = kNone, clipOutput = kNone;
   for (uint32_t var : globals_) {
     const SType& pt = type(varType_[var]);
     const Decorations& d = decor_[var];
@@ -945,7 +953,20 @@ void Translator::buildSignature() {
         else fail("input " + what);
         break;
       case spv::StorageClassOutput:
-        if (vertex && type(pt.elem).op == spv::OpTypeStruct) perVertex = var;
+        if (d.colorIndex) {
+          if (vertex || d.builtin != kNone || d.location != 0 || secondaryColor != kNone)
+            fail("unsupported dual-source fragment output");
+          secondaryColor = var;
+        } else if (vertex && d.builtin == spv::BuiltInPosition) {
+          if (positionOutput != kNone || llvmType(pt.elem) != v4f32_) fail("invalid vertex Position output");
+          positionOutput = var;
+        } else if (vertex && d.builtin == spv::BuiltInPointSize) {
+          if (pointSizeOutput != kNone || llvmType(pt.elem) != f32_) fail("invalid vertex PointSize output");
+          pointSizeOutput = var;
+        } else if (vertex && d.builtin == spv::BuiltInClipDistance) {
+          if (clipOutput != kNone) fail("multiple vertex ClipDistance outputs");
+          clipOutput = var;
+        } else if (vertex && type(pt.elem).op == spv::OpTypeStruct) perVertex = var;
         else if (!vertex && d.builtin == spv::BuiltInFragDepth) fragDepth = var;
         else if (!vertex && d.builtin == spv::BuiltInFragStencilRefEXT) fragStencil = var;
         else if (!vertex && d.builtin == spv::BuiltInSampleMask) sampleMask = var;
@@ -1149,6 +1170,20 @@ void Translator::buildSignature() {
     outputMember_.push_back(member);
     retTypes.push_back(t);
   };
+  auto addColorOutput = [&](uint32_t location, uint32_t colorIndex, uint32_t var) {
+    const uint32_t typeId = type(varType_[var]).elem;
+    Type* t = llvmType(typeId);
+    if (!isFloatVector(t) && !isIntVector(t)) fail("output type");
+    std::vector<Metadata*> md = {S("air.render_target"), I(location), I(colorIndex)};
+    for (auto& entry : attachmentArgs_) {
+      if (colorIndex || decor_[entry.first].attachment != location) continue;
+      if (t != m_.vecTy(f32_, 4)) fail("framebuffer feedback output must be float4");
+      md.insert(md.end(), {S("air.raster_order_group"), I(0)});
+    }
+    const std::string name = "rt" + std::to_string(location) + (colorIndex ? "_secondary" : "");
+    md.insert(md.end(), {S("air.arg_type_name"), S(varyingTypeName(typeId)), S("air.arg_name"), S(name)});
+    addOutput(var, -1, t, std::move(md), false);
+  };
   for (auto& [location, var] : outputs) {
     Type* t = llvmType(type(varType_[var]).elem);
     std::string n = std::to_string(location);
@@ -1159,34 +1194,46 @@ void Translator::buildSignature() {
                  S(varyingTypeName(type(varType_[var]).elem)), S("air.arg_name"), S("texcoord" + n)},
                 false);
     } else {
-      if (!isFloatVector(t) && !isIntVector(t)) fail("output type");
-      std::vector<Metadata*> md = {S("air.render_target"), I(location), I(0)};
-      for (auto& entry : attachmentArgs_) {
-        if (decor_[entry.first].attachment != location) continue;
-        if (t != m_.vecTy(f32_, 4)) fail("framebuffer feedback output must be float4");
-        md.insert(md.end(), {S("air.raster_order_group"), I(0)});
-      }
-      md.insert(md.end(), {S("air.arg_type_name"), S(varyingTypeName(type(varType_[var]).elem)),
-                           S("air.arg_name"), S("rt" + n)});
-      addOutput(var, -1, t, std::move(md), false);
+      addColorOutput(location, 0, var);
     }
   }
+  if (secondaryColor != kNone) addColorOutput(0, 1, secondaryColor);
+  auto addPositionOutput = [&](uint32_t var, int member, bool invariant) {
+    std::vector<Metadata*> md = {S("air.position")};
+    if (invariant) md.push_back(S("air.invariant"));
+    md.insert(md.end(), {S("air.arg_type_name"), S("float4"), S("air.arg_name"), S("position")});
+    addOutput(var, member, v4f32_, std::move(md), true);
+  };
+  auto addPointSizeOutput = [&](uint32_t var, int member) {
+    addOutput(var, member, f32_,
+              {S("air.point_size"), S("air.arg_type_name"), S("float"), S("air.arg_name"), S("point_size")}, false);
+  };
+  auto clipMetadata = [&](unsigned count) -> std::vector<Metadata*> {
+    return {S("air.clip_distance"), S("air.clip_distance_array_size"), I(count), S("air.arg_type_name"),
+            S("float"), S("air.arg_name"), S("clip_planes")};
+  };
   if (perVertex != kNone) {
     uint32_t block = type(varType_[perVertex]).elem;
     const MemberDecorations& md = memberDecor_[block];
-    int position = -1, clip = -1, cull = -1;
+    int position = -1, clip = -1, cull = -1, pointSize = -1;
     for (size_t i = 0; i < md.builtin.size(); ++i) {
       if (md.builtin[i] == spv::BuiltInPosition) position = int(i);
+      else if (md.builtin[i] == spv::BuiltInPointSize) pointSize = int(i);
       else if (md.builtin[i] == spv::BuiltInClipDistance) clip = int(i);
       else if (md.builtin[i] == spv::BuiltInCullDistance)
         cull = int(i);
       else if (md.builtin[i] != kNone) fail("vertex output builtin " + std::to_string(md.builtin[i]));
     }
-    if (position < 0 || type(block).members.size() != 1u + (clip >= 0) + (cull >= 0)) fail("gl_PerVertex layout");
-    std::vector<Metadata*> m = {S("air.position")};
-    if (decor_[perVertex].invariant) m.push_back(S("air.invariant"));
-    m.insert(m.end(), {S("air.arg_type_name"), S("float4"), S("air.arg_name"), S("position")});
-    addOutput(perVertex, position, v4f32_, m, true);
+    if (position < 0 || positionOutput != kNone ||
+        type(block).members.size() != 1u + (clip >= 0) + (cull >= 0) + (pointSize >= 0))
+      fail("gl_PerVertex layout");
+    addPositionOutput(perVertex, position, decor_[perVertex].invariant || md.invariant.count(uint32_t(position)));
+    if (pointSize >= 0) {
+      if (pointSizeOutput != kNone || llvmType(type(block).members[pointSize]) != f32_)
+        fail("invalid vertex PointSize output");
+      addPointSizeOutput(perVertex, pointSize);
+    }
+    if (clipOutput != kNone && (clip >= 0 || cull >= 0)) fail("multiple vertex ClipDistance outputs");
     if (clip >= 0 || cull >= 0) {
       // Clip distances are one [N x float] air.clip_distance output (Apple's compiler writes this member for an MSL
       // `float x [[clip_distance]][N]`, N at most 8, with no companion varyings). Metal has no cull-distance
@@ -1194,11 +1241,17 @@ void Translator::buildSignature() {
       unsigned nClip = clip >= 0 ? llvmType(type(block).members[clip])->n : 0;
       unsigned nCull = cull >= 0 ? llvmType(type(block).members[cull])->n : 0;
       if (nClip + nCull > 8) fail("more than 8 clip and cull distances");
-      addOutput(perVertex, clip, m_.arrayTy(f32_, nClip + nCull),
-                {S("air.clip_distance"), S("air.clip_distance_array_size"), I(nClip + nCull), S("air.arg_type_name"),
-                 S("float"), S("air.arg_name"), S("clip_planes")},
+      addOutput(perVertex, clip, m_.arrayTy(f32_, nClip + nCull), clipMetadata(nClip + nCull),
                 false, -1, cull);
     }
+  }
+  if (positionOutput != kNone) addPositionOutput(positionOutput, -1, decor_[positionOutput].invariant);
+  if (pointSizeOutput != kNone) addPointSizeOutput(pointSizeOutput, -1);
+  if (clipOutput != kNone) {
+    Type* t = llvmType(type(varType_[clipOutput]).elem);
+    if (t->kind != Type::Array || t->elem != f32_ || !t->n || t->n > 8)
+      fail("ClipDistance must be an array of one to eight floats");
+    addOutput(clipOutput, -1, t, clipMetadata(t->n), false);
   }
   if (fragDepth != kNone && stored_[fragDepth])
     addOutput(fragDepth, -1, f32_,
@@ -1526,7 +1579,18 @@ void Translator::buildEntry() {
         p.kind = Pointer::Private;
         p.ptr = entryB_->allocaInst(t, 16);
         if (pt.storage == spv::StorageClassOutput) {
-          entryB_->store(m_.constNull(t), p.ptr, 16);
+          Value* initial = m_.constNull(t);
+          if (vertex && decor_[var].builtin == spv::BuiltInPointSize) {
+            initial = m_.constFloat(1);
+          } else if (vertex) {
+            if (auto layout = memberDecor_.find(pt.elem); layout != memberDecor_.end()) {
+              const auto& builtins = layout->second.builtin;
+              const auto size = std::find(builtins.begin(), builtins.end(), spv::BuiltInPointSize);
+              if (size != builtins.end())
+                initial = entryB_->insertValue(initial, m_.constFloat(1), {uint32_t(size - builtins.begin())});
+            }
+          }
+          entryB_->store(initial, p.ptr, 16);
         } else {
           entryB_->store(inputValue(var, t), p.ptr, 4);
         }

@@ -164,6 +164,8 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(subgroup_float_arithmetic compute/subgroup_float_arithmetic.comp.spvasm vulkan1.3)
   assemble(subgroup_compute_builtins compute/subgroup_builtins.comp.spvasm vulkan1.3)
   assemble(subgroup_fragment_builtins frag/subgroup_builtins.frag.spvasm vulkan1.3)
+  assemble(vertex_outputs frag/vertex_outputs.vert.spvasm vulkan1.3)
+  assemble(per_vertex_point_size frag/per_vertex_point_size.vert.spvasm vulkan1.3)
   assemble(draw_parameters frag/draw_parameters.vert.spvasm vulkan1.1)
   assemble(view_index frag/view_index.frag.spvasm vulkan1.1)
   assemble(sample_position frag/sample_position.frag.spvasm vulkan1.3)
@@ -171,6 +173,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(local_size_id compute/local_size_id.comp.spvasm vulkan1.3)
   assemble(matrix_instructions compute/matrix_instructions.comp.spvasm vulkan1.3)
   assemble(tex3d_projected tex/tex3d_projected.frag.spvasm vulkan1.1)
+  assemble(offline_dual_source offline/dual_source.frag.spvasm vulkan1.3)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
   assemble(fragment_atomic_exchange frag/atomic_exchange.frag.spvasm vulkan1.3)
   assemble(fragment_fwidth frag/fwidth.frag.spvasm vulkan1.3)
@@ -185,9 +188,11 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
+                                   ${vertex_outputs_SPV} ${per_vertex_point_size_SPV}
                                    ${draw_parameters_SPV} ${view_index_SPV} ${sample_position_SPV}
                                    ${workgroup_size_literals_SPV} ${local_size_id_SPV}
                                    ${matrix_instructions_SPV} ${tex3d_projected_SPV}
+                                   ${offline_dual_source_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
                                    ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV} ${offline_intel_integer_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV})
@@ -310,6 +315,14 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_tex3d_projected_translate COMMAND spirv2air_cli ${tex3d_projected_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/tex3d_projected.metallib)
     set_tests_properties(cpu_tex3d_projected_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_dual_source_translate COMMAND spirv2air_cli ${offline_dual_source_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/dual-source.metallib --direct-bindings)
+    set_tests_properties(cpu_dual_source_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_vertex_outputs COMMAND spirv2air_cli ${vertex_outputs_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/vertex-outputs.metallib)
+    add_test(NAME cpu_per_vertex_point_size COMMAND spirv2air_cli ${per_vertex_point_size_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/per-vertex-point-size.metallib)
+    set_tests_properties(cpu_vertex_outputs cpu_per_vertex_point_size PROPERTIES LABELS CPU)
     add_test(NAME cpu_subgroup_compute_builtins COMMAND spirv2air_cli ${subgroup_compute_builtins_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/subgroup-compute-builtins.metallib --buffer 0:0:0)
     add_test(NAME cpu_subgroup_fragment_builtins COMMAND spirv2air_cli ${subgroup_fragment_builtins_SPV}
@@ -458,7 +471,8 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
              ${subgroup_compute_builtins_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
-      ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV})
+      ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}
+      ${vertex_outputs_SPV} ${per_vertex_point_size_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})
     add_test(NAME strict_fma_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_fma_SPV})
     add_test(NAME flat_gpu COMMAND flat_gpu ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV})

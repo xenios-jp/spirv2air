@@ -28,6 +28,8 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Half-precision conversions | `OpFConvert`, `OpConvertSToF`, `OpConvertUToF` | Supports scalar and vector binary16 conversion with round-to-nearest-even. |
 | Fused multiply-add | `OpFmaKHR`, GLSL.std.450 `Fma` | Uses the AIR fused intrinsic for 16-bit and 32-bit scalars and vector components. |
 | Fragment termination | `OpKill`, `OpTerminateInvocation` | Both end the invocation using Metal fragment discard. |
+| Dual-source output | Fragment `Index` decorations | Color outputs at location zero use indices zero and one. The caller sets the blend state. |
+| Vertex rasterization outputs | `Position`, `PointSize`, `ClipDistance` | Position and point size can be standalone or members of the per-vertex block. Point size starts at one. Standalone clip distances feed the rasterizer. |
 | Fragment derivative width | `OpFwidth` | Uses native AIR for 32-bit scalar and vector operands. |
 | Fragment derivative controls | `OpDPdxFine`, `OpDPdyFine`, `OpDPdxCoarse`, `OpDPdyCoarse`, `OpFwidthFine`, `OpFwidthCoarse` | Uses quad operations for 32-bit operands. |
 | Normalized packing | Pack/Unpack Snorm/Unorm 4x8 and 2x16 | All eight, using AIR's pack/unpack intrinsics |

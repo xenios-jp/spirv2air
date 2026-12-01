@@ -64,18 +64,93 @@ fragment float4 ref_subgroup(uint width [[threads_per_simdgroup]], uint lane [[t
 }
 struct DrawInput { float4 values [[user(texcoord0), flat]]; };
 fragment float4 read_draw_parameters(DrawInput in [[stage_in]]) { return in.values; }
+struct DualSourceOutput {
+    float4 primary [[color(0), index(0)]];
+    float4 secondary [[color(0), index(1)]];
+};
+fragment DualSourceOutput dualSource() {
+    return {float4(0.25f, 0.5f, 1.0f, 1.0f), float4(1.0f, 0.5f, 0.0f, 0.5f)};
+}
+
+struct PointOutput {
+  float4 position [[position]];
+  float size [[point_size]];
+  float clip [[clip_distance]] [1];
+};
+vertex PointOutput ref_point_clip(uint index [[vertex_id]]) {
+  return {float4(0, 0, 0, 1), 4, {index ? -1.f : 1.f}};
+}
+struct PointSizeOutput { float4 position [[position]]; float size [[point_size]]; };
+vertex PointSizeOutput ref_point_size(uint index [[vertex_id]]) {
+  return {float4(0, 0, 0, 1), index ? 1.f : 4.f};
+}
+fragment float4 ref_point_fragment() { return float4(1, 0, 0, 1); }
 kernel void resolve(texture2d_ms<float, access::read> t [[texture(0)]], device float4* out [[buffer(0)]],
                     uint3 gid [[thread_position_in_grid]]) {
   out[(gid.y * 16 + gid.x) * 4 + gid.z] = t.read(gid.xy, gid.z);
 }
 )";
 
+bool checkDualSource(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLFunction> vertex,
+                     id<MTLFunction> fragment, id<MTLBuffer> argumentBuffer) {
+  if (!vertex || !fragment) return false;
+  auto desc = [MTLRenderPipelineDescriptor new];
+  desc.vertexFunction = vertex;
+  desc.fragmentFunction = fragment;
+  auto color = desc.colorAttachments[0];
+  color.pixelFormat = MTLPixelFormatRGBA8Unorm;
+  color.blendingEnabled = YES;
+  color.sourceRGBBlendFactor = MTLBlendFactorSource1Color;
+  color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSource1Color;
+  color.sourceAlphaBlendFactor = MTLBlendFactorSource1Alpha;
+  color.destinationAlphaBlendFactor = MTLBlendFactorZero;
+  NSError* error = nil;
+  auto pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+  if (!pipeline) return fprintf(stderr, "frag_gpu: dual-source pipeline: %s\n", error.description.UTF8String), false;
+
+  auto td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:1 height:1 mipmapped:NO];
+  td.storageMode = MTLStorageModePrivate;
+  td.usage = MTLTextureUsageRenderTarget;
+  auto target = [device newTextureWithDescriptor:td];
+  constexpr NSUInteger rowBytes = 256;
+  auto readback = [device newBufferWithLength:rowBytes options:MTLResourceStorageModeShared];
+  if (!target || !readback) return false;
+
+  auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+  pass.colorAttachments[0].texture = target;
+  pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+  pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+  pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 0);
+  auto commands = [queue commandBuffer];
+  auto render = [commands renderCommandEncoderWithDescriptor:pass];
+  [render setRenderPipelineState:pipeline];
+  const uint32_t fullTriangle = 1;
+  [render setVertexBytes:&fullTriangle length:sizeof(fullTriangle) atIndex:0];
+  [render setFragmentBuffer:argumentBuffer offset:0 atIndex:kTlabBuffer];
+  [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+  [render endEncoding];
+  auto blit = [commands blitCommandEncoder];
+  [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(1, 1, 1) toBuffer:readback destinationOffset:0
+    destinationBytesPerRow:rowBytes destinationBytesPerImage:rowBytes];
+  [blit endEncoding];
+  [commands commit];
+  [commands waitUntilCompleted];
+  if (commands.error) return fprintf(stderr, "frag_gpu: dual-source draw: %s\n", commands.error.description.UTF8String), false;
+  const auto actual = *static_cast<const uint32_t*>(readback.contents);
+  constexpr uint32_t expected = 0x80ff4040u;
+  if (actual != expected)
+    return fprintf(stderr, "frag_gpu: dual-source pixel 0x%08x, expected 0x%08x\n", actual, expected), false;
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, const char** argv) {
   @autoreleasepool {
-    if (argc != 4 && argc != 8)
-      return fprintf(stderr, "usage: frag_gpu <sample.frag.spv> <demote.frag.spv> <fma.frag.spv> [subgroup.frag.spv sample_position.frag.spv view_index.frag.spv draw_parameters.vert.spv]\n"), 2;
+    if (argc != 4 && argc != 11)
+      return fprintf(stderr, "usage: frag_gpu <sample.frag.spv> <demote.frag.spv> <fma.frag.spv> [subgroup.frag.spv sample_position.frag.spv view_index.frag.spv draw_parameters.vert.spv dual_source.frag.spv vertex_outputs.vert.spv per_vertex_point_size.vert.spv]\n"), 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return fprintf(stderr, "no Metal device\n"), 1;
     if (![device supportsTextureSampleCount:kSamples]) return fprintf(stderr, "no 4x MSAA\n"), 1;
@@ -101,11 +176,13 @@ int main(int argc, const char** argv) {
     id<MTLFunction> sampleFn = load(argv[1]), demoteFn = load(argv[2]), fmaFn = load(argv[3]);
     if (!sampleFn || !demoteFn || !fmaFn) return 1;
 
-    auto pipeline = [&](id<MTLFunction> fragment, id<MTLFunction> vertex = nil) -> id<MTLRenderPipelineState> {
+    auto pipeline = [&](id<MTLFunction> fragment, id<MTLFunction> vertex = nil,
+                        bool point = false) -> id<MTLRenderPipelineState> {
       MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
       d.vertexFunction = vertex ? vertex : [source newFunctionWithName:@"vtx"];
       d.fragmentFunction = fragment;
       d.rasterSampleCount = kSamples;
+      if (point) d.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
       d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
       NSError* e = nil;
       id<MTLRenderPipelineState> p = [device newRenderPipelineStateWithDescriptor:d error:&e];
@@ -140,8 +217,9 @@ int main(int argc, const char** argv) {
       std::vector<float> texels;  // [pixel][sample][4]
       uint32_t counter = 0;
     };
-    // Draws one triangle (0: partial coverage, 1: whole target) with `state` and reads back every sample.
-    auto draw = [&](id<MTLRenderPipelineState> state, uint32_t tri, Run& run, const DrawParameters* params = nullptr) {
+    // 绘制三角形或点，并读回各个采样点。
+    auto draw = [&](id<MTLRenderPipelineState> state, uint32_t tri, Run& run,
+                    const DrawParameters* params = nullptr, bool point = false) {
       id<MTLBuffer> indexBuffer = nil;
       if (params && params->indexed) {
         const uint16_t indices[] = {6, 7, 8};
@@ -173,6 +251,9 @@ int main(int argc, const char** argv) {
           [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:NSUInteger(params->baseVertex) vertexCount:3
                  instanceCount:1 baseInstance:params->baseInstance];
         }
+      } else if (point) {
+        [enc setVertexBuffer:tlab offset:0 atIndex:kTlabBuffer];
+        [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:tri vertexCount:1];
       } else {
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
       }
@@ -245,7 +326,7 @@ int main(int argc, const char** argv) {
            fmaDiff, strictBad, fusedNonzero);
     if (fmaDiff || strictBad) ++failures;
 
-    if (argc == 8) {
+    if (argc == 11) {
       id<MTLFunction> fn = load(argv[4]);
       if (!fn) return 1;
       id<MTLRenderPipelineState> subgroup = pipeline(fn);
@@ -264,7 +345,7 @@ int main(int argc, const char** argv) {
       failures += wrong || !multipleLanes;
     }
 
-    if (argc == 8) {
+    if (argc == 11) {
       id<MTLFunction> samplePosition = load(argv[5]);
       id<MTLRenderPipelineState> state = samplePosition ? pipeline(samplePosition) : nil;
       Run sampleRun;
@@ -304,6 +385,44 @@ int main(int argc, const char** argv) {
             !draw(drawPipeline, 1, rendered, &draws[1]) ||
             !matchesColor(rendered, {relative ? 2.f : 1.f, 11, -3, 11}))
           return fprintf(stderr, "frag_gpu: incorrect draw parameter result (relative = %d)\n", relative), 1;
+      }
+    }
+
+    if (argc == 11) {
+      id<MTLFunction> vertex = [source newFunctionWithName:@"vtx"];
+      if (!checkDualSource(device, queue, vertex, [source newFunctionWithName:@"dualSource"], tlab)) return 1;
+      for (bool direct : {false, true}) {
+        spirv2air::Options options;
+        options.directBindings = direct;
+        if (!checkDualSource(device, queue, vertex, load(argv[8], options), tlab)) return 1;
+      }
+    }
+
+    if (argc == 11) {
+      id<MTLFunction> color = [source newFunctionWithName:@"ref_point_fragment"];
+      if (!color) return 1;
+      spirv2air::Options options;
+      options.vertexIndexRelativeToBase = false;
+      const std::array<NSString*, 2> references{@"ref_point_clip", @"ref_point_size"};
+      for (size_t i = 0; i < references.size(); ++i) {
+        id<MTLFunction> fn = load(argv[9 + i], options);
+        id<MTLFunction> ref = [source newFunctionWithName:references[i]];
+        if (!fn || !ref) return 1;
+        auto generated = pipeline(color, fn, true);
+        auto expected = pipeline(color, ref, true);
+        if (!generated || !expected) return 1;
+        std::array<unsigned, 2> covered{};
+        for (uint32_t vertex = 0; vertex < covered.size(); ++vertex) {
+          Run got, want;
+          if (!draw(generated, vertex, got, nullptr, true) ||
+              !draw(expected, vertex, want, nullptr, true) || got.texels != want.texels)
+            return fprintf(stderr, "frag_gpu: point output fixture %zu differs at vertex %u\n", i, vertex), 1;
+          for (size_t sample = 0; sample < got.texels.size(); sample += 4)
+            covered[vertex] += got.texels[sample] == 1.0f;
+        }
+        if (!covered[0] || covered[1] >= covered[0] || (i == 0 && covered[1]) || (i == 1 && !covered[1]))
+          return fprintf(stderr, "frag_gpu: point fixture %zu covered %u and %u samples\n",
+                         i, covered[0], covered[1]), 1;
       }
     }
     return failures ? 1 : 0;

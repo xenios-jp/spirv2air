@@ -1,0 +1,28 @@
+; WGSL dual-source-blending writes two color values at location zero.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %primary %secondary
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %primary Location 0
+OpDecorate %primary Index 0
+OpDecorate %secondary Location 0
+OpDecorate %secondary Index 1
+%void = OpTypeVoid
+%float = OpTypeFloat 32
+%vec4 = OpTypeVector %float 4
+%ptr_output = OpTypePointer Output %vec4
+%fn = OpTypeFunction %void
+%one = OpConstant %float 1
+%half = OpConstant %float 0.5
+%quarter = OpConstant %float 0.25
+%zero = OpConstant %float 0
+%base = OpConstantComposite %vec4 %quarter %half %one %one
+%weights = OpConstantComposite %vec4 %one %half %zero %half
+%primary = OpVariable %ptr_output Output
+%secondary = OpVariable %ptr_output Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+OpStore %primary %base
+OpStore %secondary %weights
+OpReturn
+OpFunctionEnd
