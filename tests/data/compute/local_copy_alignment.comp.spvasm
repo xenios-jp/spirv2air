@@ -1,4 +1,4 @@
-; 动态索引相邻的布尔元素，源和目标中至少有一处地址不满足四字节对齐。
+; Dynamically index adjacent boolean elements so at least one address lacks four-byte alignment.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %workgroup %output

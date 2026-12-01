@@ -1,4 +1,4 @@
-; 用独立变量输出位置、点大小和裁剪距离。
+; Output position, point size, and clip distance through separate variables.
                OpCapability Shader
                OpCapability ClipDistance
                OpMemoryModel Logical GLSL450

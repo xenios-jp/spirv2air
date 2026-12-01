@@ -1,4 +1,4 @@
-; 比较原生顶点索引和相对索引，同时读回实例索引及两个绘制基值。
+; Compare native and relative vertex indices, and read back the instance index and both draw base values.
 OpCapability Shader
 OpCapability DrawParameters
 OpMemoryModel Logical GLSL450

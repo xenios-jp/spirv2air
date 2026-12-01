@@ -1,4 +1,4 @@
-; 屏障前只初始化工作组局部数据，之后将结果写回设备缓冲区。
+; Initialize only workgroup-local data before the barrier, then write the result to a device buffer.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %scratch %output %group

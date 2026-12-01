@@ -43,7 +43,7 @@
       %floatV = OpConvertUToF %float %value
        %halfV = OpFConvert %half %floatV
 
-; 各通道输入为 1、2、3、4，所有求和与乘积在两种精度下都可精确表示。
+; The lanes receive 1, 2, 3, and 4. All sums and products are exactly representable in both precisions.
          %sumR = OpGroupNonUniformFAdd %float %scope Reduce %floatV
      %sumRHalf = OpGroupNonUniformFAdd %half %scope Reduce %halfV
          %sumI = OpGroupNonUniformFAdd %float %scope InclusiveScan %floatV
@@ -57,7 +57,7 @@
         %prodE = OpGroupNonUniformFMul %float %scope ExclusiveScan %floatV
     %prodEHalf = OpGroupNonUniformFMul %half %scope ExclusiveScan %halfV
 
-; 比对两种精度的结果，再用每项 5 位打包 32 位结果，供宿主核对。
+; Compare the two precisions, then pack five bits per result into a 32-bit word for the host to check.
       %sumRAsF = OpFConvert %float %sumRHalf
        %sumROk = OpFOrdEqual %bool %sumR %sumRAsF
      %sumRBits = OpConvertFToU %uint %sumR

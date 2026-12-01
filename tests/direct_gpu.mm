@@ -292,7 +292,7 @@ int main(int argc, char** argv) {
       }
     }
 
-    // 单个片元执行交换，同时回读交换前的值和更新后的缓冲。
+    // Perform the exchange in one fragment, then read back the old value and the updated buffer.
     {
       spirv2air::Options opts;
       opts.directBindings = true;
@@ -335,7 +335,7 @@ int main(int argc, char** argv) {
         return std::fprintf(stderr, "atomic exchange: stored %u and returned %u\n", result[0], result[1]), 1;
     }
 
-    // 普通 Fwidth 检查各分量的绝对值之和。显式导数用 x*y 区分相邻像素的斜率。
+    // Plain Fwidth checks the sum of the absolute derivatives. The explicit derivatives use x*y to distinguish adjacent pixel slopes.
     for (int fixture = 5; fixture < argc; ++fixture) {
       spirv2air::Options opts;
       opts.directBindings = true;

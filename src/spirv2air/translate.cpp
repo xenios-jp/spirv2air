@@ -159,7 +159,7 @@ struct Pointer {
   Value* offset = nullptr;    // Buffer: i64 byte offset from ptr
   unsigned addrSpace = 0;     // Buffer
   uint32_t variable = kNone;  // the root OpVariable
-  Value* boolVectorIndex = nullptr;  // 非空时，ptr 指向包含该分量的布尔向量。
+  Value* boolVectorIndex = nullptr;  // When non-null, ptr points to the boolean vector containing this component.
   // FunctionConstant: the uint4 constant is member 0 of the block; component selects one element (-1: all four), by
   // the constant index fcComponent or, when that is negative, the dynamic index fcIndex (null: all four).
   int fcComponent = -1;
@@ -176,7 +176,7 @@ class Translator {
     platform_ = options.platform == Platform::IOS            ? mtlb::Platform::IOS
                 : options.platform == Platform::IOSSimulator ? mtlb::Platform::IOSSimulator
                                                              : mtlb::Platform::MacOS;
-    // 旧 AIR 调用约定尚未接入翻译流程，沿用当前翻译器的部署目标下限。
+    // The translator still uses its current minimum deployment targets until it supports the older AIR calling convention.
     const uint16_t floor = platform_ == mtlb::Platform::MacOS ? 14 : 18;
     mtlb::Version minOs{options.minOsMajor, options.minOsMinor};
     if (minOs.major < floor) minOs = {floor, 0};
@@ -619,7 +619,7 @@ void Translator::decode() {
         }
         break;
       case spv::OpDecorateId:
-        // CounterBuffer 记录资源与计数器的关联，实际访问由显式指令完成。
+        // CounterBuffer associates a resource with its counter. Explicit instructions perform the actual accesses.
         if (in.wc >= 3 && in.operand(1) == spv::DecorationCounterBuffer && in.wc != 4)
           fail("invalid CounterBuffer decoration");
         break;
@@ -795,7 +795,7 @@ void Translator::decode() {
     fail("tessellation domain");
   if (compute()) {
     if (multipleWorkgroupSizes) fail("ambiguous WorkgroupSize built-in");
-    // WorkgroupSize 的优先级高于 LocalSize 和 LocalSizeId。
+    // WorkgroupSize takes precedence over LocalSize and LocalSizeId.
     if (workgroupSizeId != kNone) {
       if (!isConstant(workgroupSizeId)) fail("WorkgroupSize must be a resolved constant");
       const Constant* size = consts_[workgroupSizeId];
@@ -829,8 +829,8 @@ void Translator::checkEntryFence(size_t index, const std::vector<uint32_t>& root
       constU32(control.operand(1)) != spv::ScopeWorkgroup ||
       constU32(control.operand(2)) != kWorkgroupFence) return;
 
-  // 入口块在屏障前只写局部数据。单线程工作组没有其他线程可观察这些写入，
-  // 且整个着色器不能通过原子、一致性或易失访问建立跨工作组同步。
+  // Before the barrier, the entry block writes only local data. No other thread in the workgroup can observe those
+  // writes, and the shader cannot synchronize across workgroups through atomic, coherent, or volatile accesses.
   for (const Inst& in : insts_) {
     if (isAtomicOp(in.op)) return;
     if ((in.op == spv::OpLoad && in.wc > 4 && (in.operand(3) & spv::MemoryAccessVolatileMask)) ||
@@ -1152,7 +1152,7 @@ void Translator::buildSignature() {
   if (vertexIndex != kNone) {
     argVertexId_ = int(addArg(i32_, {S("air.vertex_id"), S("air.arg_type_name"), S("uint"), S("air.arg_name"),
                                      S("vertex_id")}));
-    argOfInput_[vertexIndex] = -1;  // inputValue 按选定的约定返回顶点索引。
+    argOfInput_[vertexIndex] = -1;  // inputValue returns the vertex index according to the selected convention.
   }
   if (baseVertex != kNone || (vertexIndex != kNone && options_.vertexIndexRelativeToBase)) {
     argBaseVertex_ = int(addArg(i32_, {S("air.base_vertex"), S("air.arg_type_name"), S("uint"),
@@ -1390,7 +1390,7 @@ void Translator::buildSignature() {
 
 // ---------------------------------------------------------------- sample rate
 
-// Metal 的 sample_id 让片元按采样点执行。只声明 SamplePosition 也需要这个参数。
+// Metal's sample_id enables per-sample execution. A shader that declares only SamplePosition still needs it.
 void Translator::addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn, uint32_t samplePosition) {
   auto S = [&](const std::string& s) { return m_.mdString(s); };
   if (sampleId != kNone || samplePosition != kNone) {
@@ -1750,7 +1750,7 @@ Value* Translator::inputValue(uint32_t var, Type* t) {
     ValueList args{main_->args[argSamplePositionIndex_], cint(0)};
     Value* position = b.call(intrinsicDecl("air.get_sample_position.v2f32", vec2, args, AttrClass::Pure), args);
     if (builtin == spv::BuiltInSamplePosition) return position;
-    // Metal 返回像素中心。按当前采样点偏移 FragCoord 的 x、y 分量。
+    // Metal returns the pixel center. Offset the x and y components of FragCoord to the current sample position.
     for (unsigned axis = 0; axis < 2; ++axis) {
       Value* coordinate = b.extractElement(v, cint(axis));
       Value* delta = b.binop(FSub, b.extractElement(position, cint(axis)), m_.constFloat(0.5f));
@@ -3014,12 +3014,12 @@ void Translator::translate(const Inst& in) {
         const uint32_t scope = constU32(in.operand(0));
         const uint32_t semantics = constU32(in.operand(1));
         if (scope == spv::ScopeDevice || scope == spv::ScopeWorkgroup) {
-          // 只有调用私有数据时，屏障不涉及跨调用可见的内存访问。
+          // With only invocation-private data, the barrier has no memory accesses to order between invocations.
           if (resourceFreeFences_ && (semantics & spv::MemorySemanticsAcquireReleaseMask) &&
               !(semantics & ~kGLSLFenceSemantics))
             break;
           const uint32_t* next = in.w + in.wc;
-          // 紧随的工作组控制屏障已按相同范围和语义排序内存访问。
+          // The following workgroup control barrier already orders memory accesses with the same scope and semantics.
           if (scope == spv::ScopeWorkgroup && semantics == kWorkgroupFence && words_ + count_ - next >= 4 &&
               next[0] == ((4u << 16) | spv::OpControlBarrier) &&
               constU32(next[1]) == spv::ScopeWorkgroup && constU32(next[2]) == spv::ScopeWorkgroup &&
@@ -3086,7 +3086,7 @@ Value* Translator::intelIntegerOperation(const Inst& in) {
   switch (in.op) {
     case spv::OpUCountLeadingZerosINTEL: case spv::OpUCountTrailingZerosINTEL: {
       const auto name = in.op == spv::OpUCountLeadingZerosINTEL ? "air.clz.i32" : "air.ctz.i32";
-      // 第二个参数为 false，输入为零时返回操作数位宽。
+      // A false second argument makes zero input return the operand bit width.
       return perComponent({lhs}, [&](const ValueList& s) {
         return intrinsic(name, i32_, {s[0], m_.constInt(i1_, 0)}, AttrClass::Pure);
       });
@@ -3134,7 +3134,7 @@ Value* Translator::derivative(Value* value, bool x, bool fine, bool coarse) {
   };
   Value* first = m_.constInt(i16_, 0);
   if (fine) {
-    // AIR 2.1 没有片元 quad 的 lane 索引。通过与 lane 0 比较像素的行或列来选择细导数的邻居。
+    // AIR 2.1 has no fragment quad lane index. Compare the pixel row or column with lane 0 to select the fine derivative neighbor.
     Value* pixel = fast("floor", {b_->extractElement(main_->args[argFragmentPosition_], cint(x ? 1 : 0))});
     Value* same = b_->fcmp(F_OEQ, pixel, shuffle(pixel, first));
     first = b_->select(same, first, m_.constInt(i16_, x ? 2 : 1));
@@ -3201,7 +3201,7 @@ Value* Translator::extInst(const Inst& in) {
       auto entries = original;
       Value* inverseScale = nullptr;
       if (inverse) {
-        // 用最大元素的指数缩放矩阵，并限制指数范围，使缩放因子及其倒数都是正规 FP32 数。
+        // Scale the matrix using the largest element's exponent. Clamp the exponent so the scale and its reciprocal are normal FP32 values.
         constexpr uint32_t kExponentMask = 0x7f800000;
         constexpr uint32_t kMinScale = 0x00800000;  // 2^-126
         constexpr uint32_t kMaxScale = 0x7e800000;  // 2^126
@@ -3221,7 +3221,7 @@ Value* Translator::extInst(const Inst& in) {
           for (unsigned row = 0; row < size; ++row)
             entries[c][row] = b_->binop(FMul, entries[c][row], inverseScale);
       }
-      // 按每个子式中保留的第一列展开。
+      // Expand each minor along its first retained column.
       const auto minor = [&](const auto& self, unsigned cols, unsigned rows) -> Value* {
         const unsigned col = __builtin_ctz(cols);
         const unsigned restCols = cols & (cols - 1);
@@ -3241,11 +3241,11 @@ Value* Translator::extInst(const Inst& in) {
       Value* determinant = minor(minor, all, all);
       if (!inverse) return determinant;
 
-      // 奇异矩阵的结果未定义，此处返回原矩阵。
+      // The result for a singular matrix is undefined. Return the original matrix in this case.
       Value* singular = b_->fcmp(F_OEQ, determinant, m_.constNull(f32_));
       Value* one = m_.constFloat(1);
       Value* reciprocal = b_->binop(FDiv, one, b_->select(singular, one, determinant));
-      // 伴随矩阵是代数余子式矩阵的转置。
+      // The adjugate is the transpose of the cofactor matrix.
       Value* result = m_.constUndef(matrix->type);
       for (unsigned col = 0; col < size; ++col) {
         Value* column = m_.constUndef(matrix->type->elem);

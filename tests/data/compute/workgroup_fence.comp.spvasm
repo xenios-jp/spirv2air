@@ -1,4 +1,4 @@
-; 保留工作组控制屏障，使前四个线程读到另一组线程写入的值。
+; Keep the workgroup control barrier so the first four threads can read the values written by the other threads.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %local %scratch %output

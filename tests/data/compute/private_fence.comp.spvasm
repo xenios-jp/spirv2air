@@ -1,4 +1,4 @@
-; 调用私有变量上的独立内存屏障可以省略，控制屏障仍须执行。
+; The standalone memory barrier for invocation-private variables can be omitted. The control barrier must still execute.
                    OpCapability Shader
                    OpMemoryModel Logical GLSL450
                    OpEntryPoint GLCompute %main "main" %local

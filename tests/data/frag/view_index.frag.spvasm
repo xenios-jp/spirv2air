@@ -1,4 +1,4 @@
-; 将单视图的 ViewIndex 编码到多个颜色通道供宿主核对。
+; Encode the single-view ViewIndex in multiple color channels for the host to check.
 OpCapability Shader
 OpCapability MultiView
 OpMemoryModel Logical GLSL450

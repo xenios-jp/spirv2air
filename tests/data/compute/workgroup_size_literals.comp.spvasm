@@ -1,4 +1,4 @@
-; 当两种来源同时存在时，WorkgroupSize 的 4×3×2 优先于 LocalSizeId 的 2×3×5。
+; When both are present, WorkgroupSize (4 x 3 x 2) takes precedence over LocalSizeId (2 x 3 x 5).
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main"

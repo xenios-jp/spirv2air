@@ -39,7 +39,7 @@
         %laneValue = OpLoad %uint %lane
        %groupValue = OpLoad %uint %group
 
-; 每个线程写三个连续的输出字，互不覆盖。
+; Each thread writes three consecutive output words, with no overlap between threads.
     %index0 = OpIMul %uint %localIndex %three
     %index1 = OpIAdd %uint %index0 %one
     %index2 = OpIAdd %uint %index0 %two

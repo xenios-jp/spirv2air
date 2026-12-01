@@ -1,4 +1,4 @@
-; 将半精度常量按原始位模式写回，覆盖正常值、次正规数、负零、无穷和 NaN。
+; Write the raw bits of half-precision constants, covering normal and subnormal values, negative zero, infinities, and NaN.
                OpCapability Shader
                OpCapability Float16
                OpMemoryModel Logical GLSL450

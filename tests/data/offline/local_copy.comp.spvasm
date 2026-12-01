@@ -1,4 +1,4 @@
-; 将局部数组复制到同类型的结构体成员。
+; Copy a local array into a struct member of the same type.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %workgroup %output

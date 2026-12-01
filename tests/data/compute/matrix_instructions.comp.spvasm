@@ -85,7 +85,7 @@
          %aC0 = OpCompositeConstruct %v2 %x %f2
            %a = OpCompositeConstruct %m32 %aC0 %aC1 %aC2
 
-; 矩阵按列构造。A 有三列两行，B 有两列三行。
+; Construct the matrices by column. A has three columns and two rows. B has two columns and three rows.
           %mv = OpMatrixTimesVector %v2 %a %vR
           %vm = OpVectorTimesMatrix %v3 %vL %a
           %ms = OpMatrixTimesScalar %m32 %a %f2
@@ -93,7 +93,7 @@
           %op = OpOuterProduct %m32 %vL %vR
           %tr = OpTranspose %m23 %a
 
-; 上三角矩阵行列式为主对角线元素的乘积，各阶矩阵均有随通道变化的非对角项。
+; The determinant of an upper triangular matrix is the product of its diagonal entries. Off-diagonal entries vary by lane for each size.
         %sqC1 = OpCompositeConstruct %v2 %x %f4
         %m3C1 = OpCompositeConstruct %v3 %x %f4 %f0
         %m4C1 = OpCompositeConstruct %v4 %x %f4 %f0 %f0
@@ -114,7 +114,7 @@
           %x2 = OpFMul %float %x %f2
           %x5 = OpFAdd %float %x %f5
 
-; 核对非方阵结果、行列式与逆矩阵乘积。任一比较失败时返回零。
+; Check the rectangular matrix results, determinants, and inverse products. Return zero if any comparison fails.
       %actual1 = OpCompositeExtract %float %mv 0
           %ok1 = OpFOrdEqual %bool %actual1 %x21
       %actual2 = OpCompositeExtract %float %mv 1
@@ -175,7 +175,7 @@
          %ok21 = OpFOrdEqual %bool %actual21 %f1
         %all21 = OpLogicalAnd %bool %all20 %ok21
 
-; 两种精度都测试很大和很小的矩阵，逆矩阵的非对角元素也必须保留正确符号。
+; Test matrices with very large and very small entries in both precisions. The off-diagonal entries of the inverse must retain the correct signs.
       %parity = OpBitwiseAnd %uint %lane %one
        %large = OpIEqual %bool %parity %zero
       %fscale = OpSelect %float %large %fbig %fsmall

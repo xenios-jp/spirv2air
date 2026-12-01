@@ -1,4 +1,4 @@
-; 用半精度中点和融合后才保留的小量检查转换和融合乘加。
+; Check conversion at a half-precision midpoint and fused multiply-add with a small residual preserved only by fusion.
                OpCapability Shader
                OpCapability Float16
                OpCapability FMAKHR

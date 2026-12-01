@@ -1,4 +1,4 @@
-; 在 gl_PerVertex 中声明点大小，第二次绘制保留 Metal 的单像素默认大小。
+; Declare point size in gl_PerVertex. The second draw keeps Metal's default one-pixel point size.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint Vertex %main "main" %vertex %builtins

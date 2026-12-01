@@ -1,4 +1,4 @@
-; 有工作组共享内存且没有可合并的控制屏障。
+; The shader uses workgroup-shared memory and has no control barrier that can absorb the memory barrier.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %scratch

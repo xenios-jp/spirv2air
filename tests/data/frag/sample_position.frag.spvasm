@@ -1,4 +1,4 @@
-; 只声明 SamplePosition，核对样本坐标和 FragCoord 的小数部分。
+; Declare only SamplePosition and check the sample coordinates and the fractional part of FragCoord.
                  OpCapability Shader
                  OpCapability SampleRateShading
            %glsl = OpExtInstImport "GLSL.std.450"

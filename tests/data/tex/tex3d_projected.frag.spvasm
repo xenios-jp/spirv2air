@@ -1,4 +1,4 @@
-; 对输入的四维坐标分别使用隐式和显式 LOD 投影采样。
+; Sample with projected 4D coordinates using both implicit and explicit LOD.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint Fragment %main "main" %out

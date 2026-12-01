@@ -1,4 +1,4 @@
-; 着色器使用原子访问，保留屏障诊断。
+; The shader uses atomic accesses, so the barrier diagnostic must still be reported.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %scratch %output %group

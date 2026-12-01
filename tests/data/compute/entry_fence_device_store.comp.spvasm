@@ -1,4 +1,4 @@
-; 屏障前已有设备内存写入。
+; The shader writes to device memory before the barrier.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %scratch %output %group

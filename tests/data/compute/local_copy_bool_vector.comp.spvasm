@@ -1,4 +1,4 @@
-; 复制同一布尔向量内的相邻分量，并用完整掩码检查其余分量。
+; Copy between adjacent components of the same boolean vector and check the remaining components with the full mask.
                OpCapability Shader
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %workgroup %output

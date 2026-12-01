@@ -217,7 +217,7 @@ int main(int argc, const char** argv) {
       std::vector<float> texels;  // [pixel][sample][4]
       uint32_t counter = 0;
     };
-    // 绘制三角形或点，并读回各个采样点。
+    // Draw a triangle or point and read back each sample.
     auto draw = [&](id<MTLRenderPipelineState> state, uint32_t tri, Run& run,
                     const DrawParameters* params = nullptr, bool point = false) {
       id<MTLBuffer> indexBuffer = nil;
