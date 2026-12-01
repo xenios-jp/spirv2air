@@ -163,6 +163,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(subgroup_integer_arithmetic compute/subgroup_integer_arithmetic.comp.spvasm vulkan1.3)
   assemble(subgroup_float_arithmetic compute/subgroup_float_arithmetic.comp.spvasm vulkan1.3)
   assemble(subgroup_compute_builtins compute/subgroup_builtins.comp.spvasm vulkan1.3)
+  assemble(private_fence compute/private_fence.comp.spvasm vulkan1.3)
+  assemble(workgroup_fence compute/workgroup_fence.comp.spvasm vulkan1.3)
+  assemble(shared_fence_reject compute/shared_fence_reject.comp.spvasm vulkan1.3)
   assemble(subgroup_fragment_builtins frag/subgroup_builtins.frag.spvasm vulkan1.3)
   assemble(vertex_outputs frag/vertex_outputs.vert.spvasm vulkan1.3)
   assemble(per_vertex_point_size frag/per_vertex_point_size.vert.spvasm vulkan1.3)
@@ -188,6 +191,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
+                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${shared_fence_reject_SPV}
                                    ${vertex_outputs_SPV} ${per_vertex_point_size_SPV}
                                    ${draw_parameters_SPV} ${view_index_SPV} ${sample_position_SPV}
                                    ${workgroup_size_literals_SPV} ${local_size_id_SPV}
@@ -323,6 +327,16 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_per_vertex_point_size COMMAND spirv2air_cli ${per_vertex_point_size_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/per-vertex-point-size.metallib)
     set_tests_properties(cpu_vertex_outputs cpu_per_vertex_point_size PROPERTIES LABELS CPU)
+    add_test(NAME cpu_private_fence COMMAND spirv2air_cli ${private_fence_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/private-fence.metallib)
+    add_test(NAME cpu_workgroup_fence COMMAND spirv2air_cli ${workgroup_fence_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/workgroup-fence.metallib --buffer 0:0:0)
+    add_test(NAME cpu_reject_shared_fence COMMAND ${CMAKE_COMMAND}
+      -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${shared_fence_reject_SPV} -DARGS=
+      "-DREJECT_MESSAGE=memory barrier requires Metal 3.2 atomic fences"
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-shared-fence
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+    set_tests_properties(cpu_private_fence cpu_workgroup_fence cpu_reject_shared_fence PROPERTIES LABELS CPU)
     add_test(NAME cpu_subgroup_compute_builtins COMMAND spirv2air_cli ${subgroup_compute_builtins_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/subgroup-compute-builtins.metallib --buffer 0:0:0)
     add_test(NAME cpu_subgroup_fragment_builtins COMMAND spirv2air_cli ${subgroup_fragment_builtins_SPV}
@@ -468,7 +482,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
              ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
-             ${subgroup_compute_builtins_SPV})
+             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
       ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}

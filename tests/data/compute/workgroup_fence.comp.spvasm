@@ -1,0 +1,56 @@
+; 保留工作组控制屏障，使前四个线程读到另一组线程写入的值。
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %scratch %output
+               OpExecutionMode %main LocalSize 128 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+        %zero = OpConstant %uint 0
+          %wg = OpConstant %uint 2
+        %four = OpConstant %uint 4
+      %offset = OpConstant %uint 64
+        %base = OpConstant %uint 40
+       %count = OpConstant %uint 128
+   %semantics = OpConstant %uint 264
+       %words = OpTypeArray %uint %four
+     %scratchTy = OpTypeArray %uint %count
+       %block = OpTypeStruct %words
+     %inputTy = OpTypePointer Input %uint
+      %tempTy = OpTypePointer Workgroup %scratchTy
+      %slotTy = OpTypePointer Workgroup %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %inputTy Input
+     %scratch = OpVariable %tempTy Workgroup
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+       %value = OpIAdd %uint %lane %base
+      %target = OpAccessChain %slotTy %scratch %lane
+               OpStore %target %value
+               OpMemoryBarrier %wg %semantics
+               OpControlBarrier %wg %wg %semantics
+        %emit = OpULessThan %bool %lane %four
+               OpSelectionMerge %done None
+               OpBranchConditional %emit %write %done
+       %write = OpLabel
+       %other = OpIAdd %uint %lane %offset
+        %peer = OpAccessChain %slotTy %scratch %other
+        %word = OpLoad %uint %peer
+         %ptr = OpAccessChain %wordTy %output %zero %lane
+               OpStore %ptr %word
+               OpBranch %done
+        %done = OpLabel
+               OpReturn
+               OpFunctionEnd

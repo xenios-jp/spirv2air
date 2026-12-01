@@ -1,0 +1,23 @@
+; 调用私有变量上的独立内存屏障可以省略，控制屏障仍须执行。
+                   OpCapability Shader
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint GLCompute %main "main" %local
+                   OpExecutionMode %main LocalSize 4 1 1
+           %void = OpTypeVoid
+       %function = OpTypeFunction %void
+           %uint = OpTypeInt 32 0
+         %device = OpConstant %uint 1
+             %wg = OpConstant %uint 2
+%shared_semantics = OpConstant %uint 264
+  %full_semantics = OpConstant %uint 3400
+            %u19 = OpConstant %uint 19
+    %private_ptr = OpTypePointer Private %uint
+          %local = OpVariable %private_ptr Private
+           %main = OpFunction %void None %function
+          %entry = OpLabel
+                   OpStore %local %u19
+                   OpMemoryBarrier %device %full_semantics
+                   OpControlBarrier %wg %wg %shared_semantics
+                   OpMemoryBarrier %wg %full_semantics
+                   OpReturn
+                   OpFunctionEnd

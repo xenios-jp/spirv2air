@@ -92,6 +92,11 @@ enum : uint8_t {
   I_EQ = 32, I_NE = 33, I_UGT = 34, I_UGE = 35, I_ULT = 36, I_ULE = 37, I_SGT = 38, I_SGE = 39, I_SLT = 40,
   I_SLE = 41,
 };
+constexpr uint32_t kWorkgroupFence = uint32_t(spv::MemorySemanticsAcquireReleaseMask) |
+                                    spv::MemorySemanticsWorkgroupMemoryMask;
+constexpr uint32_t kGLSLFenceSemantics = kWorkgroupFence | spv::MemorySemanticsUniformMemoryMask |
+    spv::MemorySemanticsImageMemoryMask | spv::MemorySemanticsAtomicCounterMemoryMask;
+
 // The air.fast_* math intrinsics (Apple's compiler names them for MSL fast::) carry no fast-math flags. LLVM's nnan and
 // ninf let the compiler assume NaN and Inf never occur, nsz lets it treat -0 as +0, and SPIR-V grants those only per
 // instruction through FPFastMathMode (NotNaN, NotInf, NSZ), never to the intrinsics' operands in general. Apple's
@@ -328,6 +333,8 @@ class Translator {
     return compute() || (model_ == spv::ExecutionModelFragment && options_.directBindings);
   }
   uint32_t localSize_[3] = {1, 1, 1};
+  bool logicalGLSL450_ = false;
+  bool resourceFreeFences_ = true;
   uint32_t glslExt_ = kNone;
   uint32_t spirv2airExt_ = kNone;  // NonSemantic.spirv2air (KeepBranch)
   bool keepBranch_ = false;        // the current block holds KeepBranch; read by its conditional branch
@@ -534,6 +541,10 @@ void Translator::decode() {
         for (++w; w < in.wc; ++w) interface_.push_back(in.w[w]);
         break;
       }
+      case spv::OpMemoryModel:
+        logicalGLSL450_ = in.wc == 3 && in.operand(0) == spv::AddressingModelLogical &&
+                          in.operand(1) == spv::MemoryModelGLSL450;
+        break;
       case spv::OpExecutionMode:
         switch (in.operand(1)) {
           case spv::ExecutionModeEarlyFragmentTests: earlyFragmentTests_ = true; break;
@@ -678,6 +689,9 @@ void Translator::decode() {
       case spv::OpVariable:
         varType_[in.operand(1)] = in.operand(0);
         if (!functionBegin_) globals_.push_back(in.operand(1));
+        if (!functionBegin_ && in.operand(2) != spv::StorageClassPrivate &&
+            in.operand(2) != spv::StorageClassInput)
+          resourceFreeFences_ = false;
         if (!functionBegin_ && in.wc > 4) varInit_[in.operand(1)] = in.operand(3);
         break;
       case spv::OpFunction:
@@ -2888,8 +2902,26 @@ void Translator::translate(const Inst& in) {
     case spv::OpImageWrite:
       imageWrite(in);
       break;
-    case spv::OpMemoryBarrier:
+    case spv::OpMemoryBarrier: {
+      if (compute() && logicalGLSL450_ && in.wc == 3) {
+        const uint32_t scope = constU32(in.operand(0));
+        const uint32_t semantics = constU32(in.operand(1));
+        if (scope == spv::ScopeDevice || scope == spv::ScopeWorkgroup) {
+          // 只有调用私有数据时，屏障不涉及跨调用可见的内存访问。
+          if (resourceFreeFences_ && (semantics & spv::MemorySemanticsAcquireReleaseMask) &&
+              !(semantics & ~kGLSLFenceSemantics))
+            break;
+          const uint32_t* next = in.w + in.wc;
+          // 紧随的工作组控制屏障已按相同范围和语义排序内存访问。
+          if (scope == spv::ScopeWorkgroup && semantics == kWorkgroupFence && words_ + count_ - next >= 4 &&
+              next[0] == ((4u << 16) | spv::OpControlBarrier) &&
+              constU32(next[1]) == spv::ScopeWorkgroup && constU32(next[2]) == spv::ScopeWorkgroup &&
+              constU32(next[3]) == kWorkgroupFence)
+            break;
+        }
+      }
       fail("memory barrier requires Metal 3.2 atomic fences");
+    }
     case spv::OpControlBarrier:
       controlBarrier(in);
       break;
