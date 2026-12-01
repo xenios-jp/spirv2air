@@ -1,0 +1,40 @@
+; 屏障前已有设备内存写入。
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %scratch %output %group
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %group BuiltIn WorkgroupId
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %zero = OpConstant %uint 0
+      %device = OpConstant %uint 1
+          %wg = OpConstant %uint 2
+        %four = OpConstant %uint 4
+       %value = OpConstant %uint 37
+      %shared = OpConstant %uint 264
+         %all = OpConstant %uint 3400
+       %uint3 = OpTypeVector %uint 3
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+      %slotTy = OpTypePointer Workgroup %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+     %groupTy = OpTypePointer Input %uint3
+     %scratch = OpVariable %slotTy Workgroup
+      %output = OpVariable %blockTy StorageBuffer
+       %group = OpVariable %groupTy Input
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+         %ptr = OpAccessChain %wordTy %output %zero %zero
+               OpStore %ptr %value
+               OpStore %scratch %value
+               OpControlBarrier %wg %wg %shared
+               OpMemoryBarrier %device %all
+               OpReturn
+               OpFunctionEnd

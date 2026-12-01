@@ -97,6 +97,13 @@ constexpr uint32_t kWorkgroupFence = uint32_t(spv::MemorySemanticsAcquireRelease
 constexpr uint32_t kGLSLFenceSemantics = kWorkgroupFence | spv::MemorySemanticsUniformMemoryMask |
     spv::MemorySemanticsImageMemoryMask | spv::MemorySemanticsAtomicCounterMemoryMask;
 
+bool isAtomicOp(uint16_t op) {
+  return (op >= spv::OpAtomicLoad && op <= spv::OpAtomicXor) || op == spv::OpAtomicFlagTestAndSet ||
+         op == spv::OpAtomicFlagClear || op == spv::OpAtomicFAddEXT || op == spv::OpAtomicFMinEXT ||
+         op == spv::OpAtomicFMaxEXT;
+}
+
+
 // The air.fast_* math intrinsics (Apple's compiler names them for MSL fast::) carry no fast-math flags. LLVM's nnan and
 // ninf let the compiler assume NaN and Inf never occur, nsz lets it treat -0 as +0, and SPIR-V grants those only per
 // instruction through FPFastMathMode (NotNaN, NotInf, NSZ), never to the intrinsics' operands in general. Apple's
@@ -335,6 +342,8 @@ class Translator {
   uint32_t localSize_[3] = {1, 1, 1};
   bool logicalGLSL450_ = false;
   bool resourceFreeFences_ = true;
+  const uint32_t* redundantEntryFence_ = nullptr;
+  void checkEntryFence(size_t index, const std::vector<uint32_t>& root);
   uint32_t glslExt_ = kNone;
   uint32_t spirv2airExt_ = kNone;  // NonSemantic.spirv2air (KeepBranch)
   bool keepBranch_ = false;        // the current block holds KeepBranch; read by its conditional branch
@@ -493,6 +502,7 @@ void Translator::decode() {
   }
 
   std::vector<uint32_t> root(bound, kNone);  // access chain -> its root variable
+  size_t firstMemoryBarrier = 0;
   std::vector<const Inst*> decorationGroups;
   uint32_t workgroupSizeId = kNone;
   std::array<uint32_t, 3> localSizeIds{};
@@ -699,6 +709,9 @@ void Translator::decode() {
         functionBegin_ = i;
         break;
       case spv::OpFunctionEnd: functionEnd_ = i; break;
+      case spv::OpMemoryBarrier:
+        if (!firstMemoryBarrier) firstMemoryBarrier = i;
+        break;
       case spv::OpLabel:
         if (in.operand(0) < bound) labels_[in.operand(0)] = true;
         break;
@@ -766,7 +779,64 @@ void Translator::decode() {
     }
     if (std::find(std::begin(localSize_), std::end(localSize_), 0u) != std::end(localSize_))
       fail("invalid zero workgroup dimension");
+    if (logicalGLSL450_ && !resourceFreeFences_ && firstMemoryBarrier)
+      checkEntryFence(firstMemoryBarrier, root);
   }
+}
+
+void Translator::checkEntryFence(size_t index, const std::vector<uint32_t>& root) {
+  if (localSize_[0] != 1 || localSize_[1] != 1 || localSize_[2] != 1 ||
+      index < functionBegin_ + 3 || index >= functionEnd_)
+    return;
+  const Inst& control = insts_[index - 1];
+  const Inst& fence = insts_[index];
+  if (control.op != spv::OpControlBarrier || control.wc != 4 || fence.wc != 3) return;
+
+  const uint32_t scope = constU32(fence.operand(0));
+  const uint32_t semantics = constU32(fence.operand(1));
+  if ((scope != spv::ScopeDevice && scope != spv::ScopeWorkgroup) ||
+      (semantics & kWorkgroupFence) != kWorkgroupFence || (semantics & ~kGLSLFenceSemantics) ||
+      constU32(control.operand(0)) != spv::ScopeWorkgroup ||
+      constU32(control.operand(1)) != spv::ScopeWorkgroup ||
+      constU32(control.operand(2)) != kWorkgroupFence) return;
+
+  // 入口块在屏障前只写局部数据。单线程工作组没有其他线程可观察这些写入，
+  // 且整个着色器不能通过原子、一致性或易失访问建立跨工作组同步。
+  for (const Inst& in : insts_) {
+    if (isAtomicOp(in.op)) return;
+    if ((in.op == spv::OpLoad && in.wc > 4 && (in.operand(3) & spv::MemoryAccessVolatileMask)) ||
+        (in.op == spv::OpStore && in.wc > 3 && (in.operand(2) & spv::MemoryAccessVolatileMask))) return;
+    if (in.op == spv::OpDecorate || in.op == spv::OpMemberDecorate) {
+      const auto decoration = in.operand(in.op == spv::OpDecorate ? 1 : 2);
+      if (decoration == spv::DecorationCoherent || decoration == spv::DecorationVolatile) return;
+    }
+  }
+  bool sawLabel = false;
+  for (size_t i = functionBegin_ + 1; i + 1 < index; ++i) {
+    const Inst& in = insts_[i];
+    switch (in.op) {
+      case spv::OpLabel:
+        if (sawLabel) return;
+        sawLabel = true;
+        break;
+      case spv::OpVariable: case spv::OpAccessChain: case spv::OpInBoundsAccessChain:
+      case spv::OpNop: case spv::OpLine: case spv::OpNoLine:
+        break;
+      case spv::OpStore: {
+        if (in.wc != 3) return;
+        uint32_t pointer = in.operand(0);
+        if (pointer >= root.size()) return;
+        if (root[pointer] != kNone) pointer = root[pointer];
+        if (pointer >= varType_.size() || varType_[pointer] == kNone) return;
+        const auto storage = type(varType_[pointer]).storage;
+        if (storage != spv::StorageClassWorkgroup && storage != spv::StorageClassFunction &&
+            storage != spv::StorageClassPrivate) return;
+        break;
+      }
+      default: return;
+    }
+  }
+  if (sawLabel) redundantEntryFence_ = fence.w;
 }
 
 void Translator::declareType(const Inst& in) {
@@ -2903,6 +2973,7 @@ void Translator::translate(const Inst& in) {
       imageWrite(in);
       break;
     case spv::OpMemoryBarrier: {
+      if (in.w == redundantEntryFence_) break;
       if (compute() && logicalGLSL450_ && in.wc == 3) {
         const uint32_t scope = constU32(in.operand(0));
         const uint32_t semantics = constU32(in.operand(1));
