@@ -187,8 +187,9 @@ class Translator {
   // ---- signature, entry and exit
   void buildSignature();
   void buildComputeSignature();
+  const char* subgroupInput(uint32_t builtin) const;
   void addDirectResourceArg(uint32_t var);
-  void addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn);
+  void addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn, uint32_t samplePosition);
   void buildEntry();
   void buildComputeEntry();
   Value* inputValue(uint32_t var, Type* t);
@@ -348,6 +349,7 @@ class Translator {
   std::vector<int> outputMember_;  // per output: member/element of its variable to load, or -1
   std::vector<InputInit> inputInits_;
   std::vector<uint32_t> outputVars_;
+  int argSamplePositionIndex_ = -1;
   int argVertexId_ = -1, argBaseVertex_ = -1, argTlab_ = -1, argResHeap_ = -1, argSmpHeap_ = -1, argPatchId_ = -1,
       argControlPoints_ = -1;
   int argFragmentPosition_ = -1;
@@ -484,6 +486,10 @@ void Translator::decode() {
 
   std::vector<uint32_t> root(bound, kNone);  // access chain -> its root variable
   std::vector<const Inst*> decorationGroups;
+  uint32_t workgroupSizeId = kNone;
+  std::array<uint32_t, 3> localSizeIds{};
+  bool hasLocalSizeIds = false;
+  bool multipleWorkgroupSizes = false;
   for (size_t i = 0; i < insts_.size(); ++i) {
     const Inst& in = insts_[i];
     switch (in.op) {
@@ -501,6 +507,7 @@ void Translator::decode() {
             c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
+            c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
             c != spv::CapabilityGroupNonUniformBallot && c != spv::CapabilityGroupNonUniformArithmetic)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
@@ -559,6 +566,13 @@ void Translator::decode() {
           default: fail("execution mode " + std::to_string(in.operand(1)));
         }
         break;
+      case spv::OpExecutionModeId:
+        if (in.wc >= 3 && in.operand(1) == spv::ExecutionModeLocalSizeId) {
+          if (in.wc != 6) fail("invalid LocalSizeId execution mode");
+          for (unsigned c = 0; c < 3; ++c) localSizeIds[c] = in.operand(2 + c);
+          hasLocalSizeIds = true;
+        }
+        break;
       case spv::OpDecorateId:
         // CounterBuffer 记录资源与计数器的关联，实际访问由显式指令完成。
         if (in.wc >= 3 && in.operand(1) == spv::DecorationCounterBuffer && in.wc != 4)
@@ -577,7 +591,13 @@ void Translator::decode() {
             d.noContraction = true;
             d.explicitMathMode = true;
             break;
-          case spv::DecorationBuiltIn: d.builtin = in.operand(2); break;
+          case spv::DecorationBuiltIn:
+            d.builtin = in.operand(2);
+            if (d.builtin == spv::BuiltInWorkgroupSize) {
+              multipleWorkgroupSizes |= workgroupSizeId != kNone && workgroupSizeId != in.operand(0);
+              workgroupSizeId = in.operand(0);
+            }
+            break;
           case spv::DecorationInputAttachmentIndex: d.attachment = in.operand(2); break;
           case spv::DecorationLocation: d.location = in.operand(2); break;
           case spv::DecorationBinding: d.binding = in.operand(2); break;
@@ -711,6 +731,22 @@ void Translator::decode() {
     fail("execution model " + std::to_string(model_));
   if ((model_ == spv::ExecutionModelTessellationEvaluation) != (patchDomain_ != PatchDomain::None))
     fail("tessellation domain");
+  if (compute()) {
+    if (multipleWorkgroupSizes) fail("ambiguous WorkgroupSize built-in");
+    // WorkgroupSize 的优先级高于 LocalSize 和 LocalSizeId。
+    if (workgroupSizeId != kNone) {
+      if (!isConstant(workgroupSizeId)) fail("WorkgroupSize must be a resolved constant");
+      const Constant* size = consts_[workgroupSizeId];
+      if (size->type != m_.vecTy(i32_, 3) || size->ck != Constant::Aggregate || size->ops.size() != 3)
+        fail("invalid WorkgroupSize constant");
+      for (unsigned c = 0; c < 3; ++c)
+        if (!constU32(size->ops[c], localSize_[c])) fail("invalid WorkgroupSize component");
+    } else if (hasLocalSizeIds) {
+      for (unsigned c = 0; c < 3; ++c) localSize_[c] = constU32(localSizeIds[c]);
+    }
+    if (std::find(std::begin(localSize_), std::end(localSize_), 0u) != std::end(localSize_))
+      fail("invalid zero workgroup dimension");
+  }
 }
 
 void Translator::declareType(const Inst& in) {
@@ -860,8 +896,9 @@ void Translator::buildSignature() {
   // Classify the module-scope variables.
   std::map<uint32_t, uint32_t> inputs, outputs;  // location -> variable
   std::vector<uint32_t> directResources;
-  uint32_t vertexIndex = kNone, primitiveId = kNone, fragCoord = kNone, frontFacing = kNone, perVertex = kNone,
+  uint32_t vertexIndex = kNone, baseVertex = kNone, primitiveId = kNone, fragCoord = kNone, frontFacing = kNone, perVertex = kNone,
            fragDepth = kNone, fragStencil = kNone, sampleMask = kNone, sampleMaskIn = kNone, sampleId = kNone,
+           samplePosition = kNone,
            zpdCounter = kNone, linearBarycentric = kNone, rasterOrdered = kNone;
   for (uint32_t var : globals_) {
     const SType& pt = type(varType_[var]);
@@ -869,9 +906,21 @@ void Translator::buildSignature() {
     std::string what = "variable %" + std::to_string(var);
     switch (pt.storage) {
       case spv::StorageClassInput:
-        if (d.builtin == spv::BuiltInDeviceIndex) break;
+        if (d.builtin == spv::BuiltInDeviceIndex || d.builtin == spv::BuiltInViewIndex) break;
         if (vertex && !tese() && d.builtin == spv::BuiltInVertexIndex) vertexIndex = var;
-        else if (tese() && d.builtin == spv::BuiltInTessCoord) tessCoord_ = var;
+        else if (vertex && !tese() && d.builtin == spv::BuiltInInstanceIndex) {
+          if (llvmType(pt.elem) != i32_) fail("invalid InstanceIndex input type");
+          argOfInput_[var] = int(addArg(i32_, {S("air.instance_id"), S("air.arg_type_name"), S("uint"),
+                                              S("air.arg_name"), S("instance_id")}));
+        }
+        else if (vertex && !tese() && d.builtin == spv::BuiltInBaseVertex) {
+          if (llvmType(pt.elem) != i32_) fail("invalid BaseVertex input type");
+          baseVertex = var;
+        } else if (vertex && !tese() && d.builtin == spv::BuiltInBaseInstance) {
+          if (llvmType(pt.elem) != i32_) fail("invalid BaseInstance input type");
+          argOfInput_[var] = int(addArg(i32_, {S("air.base_instance"), S("air.arg_type_name"), S("uint"),
+                                              S("air.arg_name"), S("base_instance")}));
+        } else if (tese() && d.builtin == spv::BuiltInTessCoord) tessCoord_ = var;
         else if (tese() && d.builtin == spv::BuiltInPrimitiveId) primitiveId = var;
         else if (tese() && d.builtin == kNone && d.location != kNone && controlPointInput_ == kNone)
           controlPointInput_ = var;
@@ -881,8 +930,14 @@ void Translator::buildSignature() {
           sampleMaskIn = var;
         else if (!vertex && d.builtin == spv::BuiltInSampleId)
           sampleId = var;
+        else if (!vertex && d.builtin == spv::BuiltInSamplePosition)
+          samplePosition = var;
         else if (!vertex && d.builtin == spv::BuiltInFrontFacing) frontFacing = var;
-        else if (!vertex && d.builtin == spv::BuiltInBaryCoordKHR)
+        else if (const char* air = vertex ? nullptr : subgroupInput(d.builtin)) {
+          if (llvmType(pt.elem) != i32_) fail("invalid subgroup input type");
+          argOfInput_[var] = int(addArg(i32_, {S(air), S("air.arg_type_name"),
+                                              S("uint"), S("air.arg_name"), S(what)}));
+        } else if (!vertex && d.builtin == spv::BuiltInBaryCoordKHR)
           fail("perspective barycentric input is not supported");
         else if (!vertex && d.builtin == spv::BuiltInBaryCoordNoPerspKHR)
           linearBarycentric = var;
@@ -963,9 +1018,12 @@ void Translator::buildSignature() {
   if (vertexIndex != kNone) {
     argVertexId_ = int(addArg(i32_, {S("air.vertex_id"), S("air.arg_type_name"), S("uint"), S("air.arg_name"),
                                      S("vertex_id")}));
-    if (options_.vertexIndexRelativeToBase) argBaseVertex_ = int(addArg(i32_, {S("air.base_vertex"), S("air.arg_type_name"), S("uint"),
-                                       S("air.arg_name"), S("base_vertex")}));
-    argOfInput_[vertexIndex] = -1;  // vertex_id - base_vertex, see buildEntry
+    argOfInput_[vertexIndex] = -1;  // inputValue 按选定的约定返回顶点索引。
+  }
+  if (baseVertex != kNone || (vertexIndex != kNone && options_.vertexIndexRelativeToBase)) {
+    argBaseVertex_ = int(addArg(i32_, {S("air.base_vertex"), S("air.arg_type_name"), S("uint"),
+                                      S("air.arg_name"), S("base_vertex")}));
+    if (baseVertex != kNone) argOfInput_[baseVertex] = argBaseVertex_;
   }
   if (tese()) {
     bool quad = patchDomain_ == PatchDomain::Quad;
@@ -1043,7 +1101,7 @@ void Translator::buildSignature() {
         {S("air.barycentric_coord"), S("air.center"), S("air.no_perspective"),
          S("air.arg_type_name"), S("float3"), S("air.arg_name"), S("linear_barycentrics")}));
   }
-  addSampleInputs(sampleId, sampleMaskIn);
+  addSampleInputs(sampleId, sampleMaskIn, samplePosition);
   for (auto& [var, arg] : attachmentArgs_) {
     const auto& d = decor_[var];
     if (!outputs.count(d.attachment)) fail("input attachment requires matching color output");
@@ -1166,16 +1224,21 @@ void Translator::buildSignature() {
 
 // ---------------------------------------------------------------- sample rate
 
-// The pixel shader's sample inputs: SampleId is MSL [[sample_id]], SampleMaskIn is [[sample_mask]]. Taking the sample
-// index alone makes a fragment function run once per sample, which is what SampleId requires (Vulkan: sample shading);
-// [[position]] stays at the pixel centre. tests/frag_gpu.mm checks the per-sample results on a 4x MSAA target.
-// Metal places no order constraint on these arguments.
-void Translator::addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn) {
+// Metal 的 sample_id 让片元按采样点执行。只声明 SamplePosition 也需要这个参数。
+void Translator::addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn, uint32_t samplePosition) {
   auto S = [&](const std::string& s) { return m_.mdString(s); };
-  if (sampleId != kNone) {
-    if (llvmType(type(varType_[sampleId]).elem) != i32_) fail("gl_SampleID type");
-    argOfInput_[sampleId] =
-        int(addArg(i32_, {S("air.sample_id"), S("air.arg_type_name"), S("uint"), S("air.arg_name"), S("sample_id")}));
+  if (sampleId != kNone || samplePosition != kNone) {
+    const int arg = int(addArg(i32_, {S("air.sample_id"), S("air.arg_type_name"), S("uint"),
+                                    S("air.arg_name"), S("sample_id")}));
+    if (sampleId != kNone) {
+      if (llvmType(type(varType_[sampleId]).elem) != i32_) fail("gl_SampleID type");
+      argOfInput_[sampleId] = arg;
+    }
+    if (samplePosition != kNone) {
+      if (llvmType(type(varType_[samplePosition]).elem) != m_.vecTy(f32_, 2)) fail("gl_SamplePosition type");
+      argOfInput_[samplePosition] = arg;
+      argSamplePositionIndex_ = arg;
+    }
   }
   if (sampleMaskIn != kNone) {
     Type* t = llvmType(type(varType_[sampleMaskIn]).elem);
@@ -1257,6 +1320,13 @@ void Translator::addDirectResourceArg(uint32_t var) {
   }
 }
 
+const char* Translator::subgroupInput(uint32_t builtin) const {
+  if (builtin == spv::BuiltInSubgroupSize) return "air.threads_per_simdgroup";
+  if (builtin == spv::BuiltInSubgroupLocalInvocationId) return "air.thread_index_in_simdgroup";
+  if (compute() && builtin == spv::BuiltInSubgroupId) return "air.simdgroup_index_in_threadgroup";
+  return nullptr;
+}
+
 // The arguments of the kernel: one per resource and builtin, with the metadata MSL gives a plain
 // `device uchar*` / `constant uchar*` / `texture2d<T, access>` / `uint3 [[builtin]]` argument.
 void Translator::buildComputeSignature() {
@@ -1290,7 +1360,11 @@ void Translator::buildComputeSignature() {
           default:
             break;
         }
-        if (!air) fail("input " + what);
+        if (!air) {
+          air = subgroupInput(d.builtin);
+          if (!air) fail("input " + what);
+          scalar = true;
+        }
         Type* t = llvmType(pt.elem);
         if (t != (scalar ? i32_ : m_.vecTy(i32_, 3))) fail("type of builtin " + what);
         argOfInput_[var] = int(addArg(t, {S(air), S("air.arg_type_name"), S(scalar ? "uint" : "uint3"),
@@ -1470,6 +1544,10 @@ Value* Translator::inputValue(uint32_t var, Type* t) {
     if (t != i32_) fail("invalid DeviceIndex input type");
     return m_.constInt(i32_, options_.deviceIndex);
   }
+  if (decor_[var].builtin == spv::BuiltInViewIndex) {
+    if (t != i32_) fail("invalid ViewIndex input type");
+    return m_.constInt(i32_, 0);
+  }
   Builder& b = *entryB_;
   if (var == controlPointInput_) {
     // Control point k of patch p is element p * N + k of the control-point buffer.
@@ -1489,6 +1567,19 @@ Value* Translator::inputValue(uint32_t var, Type* t) {
     return main_->args[argVertexId_];
   }
   Value* v = main_->args[arg];
+  const auto builtin = decor_[var].builtin;
+  if (argSamplePositionIndex_ >= 0 && (builtin == spv::BuiltInSamplePosition || builtin == spv::BuiltInFragCoord)) {
+    Type* vec2 = m_.vecTy(f32_, 2);
+    ValueList args{main_->args[argSamplePositionIndex_], cint(0)};
+    Value* position = b.call(intrinsicDecl("air.get_sample_position.v2f32", vec2, args, AttrClass::Pure), args);
+    if (builtin == spv::BuiltInSamplePosition) return position;
+    // Metal 返回像素中心。按当前采样点偏移 FragCoord 的 x、y 分量。
+    for (unsigned axis = 0; axis < 2; ++axis) {
+      Value* coordinate = b.extractElement(v, cint(axis));
+      Value* delta = b.binop(FSub, b.extractElement(position, cint(axis)), m_.constFloat(0.5f));
+      v = b.insertElement(v, b.binop(FAdd, coordinate, delta), cint(axis));
+    }
+  }
   if (t->kind == Type::Array) return b.insertValue(m_.constUndef(t), v, {0});  // gl_SampleMaskIn[1]
   if (var == tessCoord_ && patchDomain_ == PatchDomain::Quad) {
     // Vulkan's TessCoord for quads is (u, v, 0).

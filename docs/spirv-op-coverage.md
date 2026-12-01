@@ -11,6 +11,8 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Floating remainder | `OpFRem`, `OpFMod` | Supported; `OpFRem` uses the truncating AIR fmod, `OpFMod` the SPIR-V floor formula |
 | Dynamic vectors | `OpVectorExtractDynamic`, `OpVectorInsertDynamic` | Supported, with a defined out-of-range choice |
 | Device index | Scalar 32-bit `BuiltIn DeviceIndex` input | Emits `Options::deviceIndex`, which defaults to zero for a single device. |
+| Draw parameters | `BaseVertex`, `BaseInstance`, `InstanceIndex` | Vertex shaders read native Metal draw arguments. `VertexIndex` keeps the caller's selected convention. |
+| View index | Scalar 32-bit `BuiltIn ViewIndex` graphics input | Single-view pipelines emit zero. |
 | Replicated composites | `OpConstantCompositeReplicateEXT`, `OpCompositeConstructReplicateEXT` | Repeats one value across the elements of a vector, fixed-length array, or homogeneous struct. |
 | Extended integers | `OpIAddCarry`, `OpISubBorrow`, `OpUMulExtended`, `OpSMulExtended` | Supported for both structure members and every vector lane; native AIR signed/unsigned high products |
 | Bit operations | `OpBitReverse`; `OpBitCount`, shifts, bitfield insert/extract | Supported, including zero-count extract/insert |
@@ -41,6 +43,9 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Control barriers | Workgroup/subgroup execution, uniform/workgroup/cross-workgroup/image memory flags | Supported in compute, including combined flags |
 | Subgroup vote | `OpGroupNonUniformAny`, `OpGroupNonUniformAll`, `OpSubgroupAnyKHR`, `OpSubgroupAllKHR`, `OpSubgroupAllEqualKHR` | Boolean votes over active lanes using AIR SIMD-group intrinsics. |
 | Subgroup election and ballot | `OpGroupNonUniformElect`, `OpGroupNonUniformBallot` | Elects the first active lane and returns ballot masks as four 32-bit words. |
+| Subgroup inputs | `SubgroupSize`, `SubgroupLocalInvocationId`, `SubgroupId` | Compute supports all three. Fragment shaders support subgroup size and local invocation ID. |
+| Sample position | `SamplePosition` | Runs the fragment once per sample and uses the sample location for `FragCoord.xy`. |
+| Compute workgroup size | `WorkgroupSize`, `LocalSizeId` | Resolves constants for the compute function. `WorkgroupSize` takes precedence over execution modes. |
 | Integer subgroup arithmetic | `OpGroupNonUniformIAdd`, `OpGroupNonUniformIMul` | Reduce, inclusive scan, and exclusive scan on 32-bit integer scalars and vectors. |
 | Floating-point subgroup arithmetic | `OpGroupNonUniformFAdd`, `OpGroupNonUniformFMul` | Reduce, inclusive scan, and exclusive scan on binary16 and binary32 scalars and vectors. |
 | Memory barriers | `OpMemoryBarrier`, non-relaxed atomic ordering | Explicitly rejected: standalone fences need a newer target |

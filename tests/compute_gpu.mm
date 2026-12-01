@@ -846,14 +846,53 @@ bool testComputeWords(const Context& c, const char* path, const char* test, unsi
   return true;
 }
 
+bool testSubgroupBuiltins(const Context& c, const char* path) {
+  const char* test = "subgroup builtins";
+  constexpr unsigned threads = 128;
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, threads);
+  if (!pipeline) return false;
+  const unsigned width = unsigned(pipeline.threadExecutionWidth);
+  if (!width || width >= threads || threads % width)
+    return fprintf(stderr, "%s: unexpected SIMD group width %u\n", test, width), false;
+
+  std::array<uint32_t, threads * 3> initial;
+  initial.fill(UINT32_MAX);
+  id<MTLBuffer> out = makeBuffer(c, initial.data(), sizeof(initial));
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:out offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(out.contents);
+  std::array<bool, threads> seen{};
+  for (unsigned i = 0; i < threads; ++i) {
+    const uint32_t size = actual[3 * i], lane = actual[3 * i + 1], group = actual[3 * i + 2];
+    check(size == width, test, "subgroup size", i, size, width);
+    check(lane < width, test, "lane in range", i, lane, width - 1);
+    check(group < threads / width, test, "subgroup in range", i, group, threads / width - 1);
+    if (lane < width && group < threads / width) {
+      const unsigned index = group * width + lane;
+      check(!seen[index], test, "duplicate (subgroup, lane)", i, index, 0);
+      seen[index] = true;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 26)
+  if (argc != 27)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
                            "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
-                           "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv\n"),
+                           "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
+                           "subgroup_builtins.comp.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -876,19 +915,20 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testComputeWords(c, argv[argc - 8], "replicated composites", 1, {14, 60, 22, 22}) && ran;
-    ran = testComputeWords(c, argv[argc - 7], "default device index", 4, {37, 38, 39, 40}) && ran;
+    ran = testComputeWords(c, argv[argc - 9], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 8], "default device index", 4, {37, 38, 39, 40}) && ran;
     spirv2air::Options deviceOptions;
     deviceOptions.deviceIndex = 7;
-    ran = testComputeWords(c, argv[argc - 7], "device index seven", 4, {44, 45, 46, 47}, deviceOptions) && ran;
-    ran = testHlslCounter(c, argv[argc - 6]) && ran;
-    ran = testComputeWords(c, argv[argc - 5], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 4], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 3], "integer subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 8], "device index seven", 4, {44, 45, 46, 47}, deviceOptions) && ran;
+    ran = testHlslCounter(c, argv[argc - 7]) && ran;
+    ran = testComputeWords(c, argv[argc - 6], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 5], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 4], "integer subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 2], "floating-point subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 3], "floating-point subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 1], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 2], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
+    ran = testSubgroupBuiltins(c, argv[argc - 1]) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

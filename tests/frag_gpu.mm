@@ -10,6 +10,7 @@
 
 #include <spirv2air.h>
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -58,6 +59,11 @@ fragment float4 ref_fma(FInC in [[stage_in]]) {
   float e = x * x - p;  // contracted to one llvm.fmuladd within the expression
   return float4(e, 0.0f, e + e, p);
 }
+fragment float4 ref_subgroup(uint width [[threads_per_simdgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  return float4(float(width), float(lane), 0, 1);
+}
+struct DrawInput { float4 values [[user(texcoord0), flat]]; };
+fragment float4 read_draw_parameters(DrawInput in [[stage_in]]) { return in.values; }
 kernel void resolve(texture2d_ms<float, access::read> t [[texture(0)]], device float4* out [[buffer(0)]],
                     uint3 gid [[thread_position_in_grid]]) {
   out[(gid.y * 16 + gid.x) * 4 + gid.z] = t.read(gid.xy, gid.z);
@@ -68,7 +74,8 @@ kernel void resolve(texture2d_ms<float, access::read> t [[texture(0)]], device f
 
 int main(int argc, const char** argv) {
   @autoreleasepool {
-    if (argc != 4) return fprintf(stderr, "usage: frag_gpu <sample.frag.spv> <demote.frag.spv> <fma.frag.spv>\n"), 2;
+    if (argc != 4 && argc != 8)
+      return fprintf(stderr, "usage: frag_gpu <sample.frag.spv> <demote.frag.spv> <fma.frag.spv> [subgroup.frag.spv sample_position.frag.spv view_index.frag.spv draw_parameters.vert.spv]\n"), 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return fprintf(stderr, "no Metal device\n"), 1;
     if (![device supportsTextureSampleCount:kSamples]) return fprintf(stderr, "no 4x MSAA\n"), 1;
@@ -81,9 +88,9 @@ int main(int argc, const char** argv) {
 #pragma clang diagnostic pop
     id<MTLLibrary> source = [device newLibraryWithSource:kSource options:co error:&error];
     if (!source) return fprintf(stderr, "MSL: %s\n", error.description.UTF8String), 1;
-    auto load = [&](const char* path) -> id<MTLFunction> {
+    auto load = [&](const char* path, const spirv2air::Options& opts = {}) -> id<MTLFunction> {
       std::vector<uint32_t> words = readWords(path);
-      spirv2air::Result r = spirv2air::translate(words.data(), words.size());
+      spirv2air::Result r = spirv2air::translate(words.data(), words.size(), opts);
       if (!r.ok()) return fprintf(stderr, "translate %s failed: %s\n", path, r.error.c_str()), nil;
       dispatch_data_t blob = dispatch_data_create(r.metallib.data(), r.metallib.size(), nullptr, nullptr);
       NSError* e = nil;
@@ -94,9 +101,9 @@ int main(int argc, const char** argv) {
     id<MTLFunction> sampleFn = load(argv[1]), demoteFn = load(argv[2]), fmaFn = load(argv[3]);
     if (!sampleFn || !demoteFn || !fmaFn) return 1;
 
-    auto pipeline = [&](id<MTLFunction> fragment) -> id<MTLRenderPipelineState> {
+    auto pipeline = [&](id<MTLFunction> fragment, id<MTLFunction> vertex = nil) -> id<MTLRenderPipelineState> {
       MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
-      d.vertexFunction = [source newFunctionWithName:@"vtx"];
+      d.vertexFunction = vertex ? vertex : [source newFunctionWithName:@"vtx"];
       d.fragmentFunction = fragment;
       d.rasterSampleCount = kSamples;
       d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
@@ -124,12 +131,23 @@ int main(int argc, const char** argv) {
     td.storageMode = MTLStorageModePrivate;
     id<MTLBuffer> tlab = [device newBufferWithLength:112 options:MTLResourceStorageModeShared];
 
+    struct DrawParameters {
+      bool indexed;
+      NSInteger baseVertex;
+      NSUInteger baseInstance;
+    };
     struct Run {
       std::vector<float> texels;  // [pixel][sample][4]
       uint32_t counter = 0;
     };
     // Draws one triangle (0: partial coverage, 1: whole target) with `state` and reads back every sample.
-    auto draw = [&](id<MTLRenderPipelineState> state, uint32_t tri, Run& run) {
+    auto draw = [&](id<MTLRenderPipelineState> state, uint32_t tri, Run& run, const DrawParameters* params = nullptr) {
+      id<MTLBuffer> indexBuffer = nil;
+      if (params && params->indexed) {
+        const uint16_t indices[] = {6, 7, 8};
+        indexBuffer = [device newBufferWithBytes:indices length:sizeof(indices) options:MTLResourceStorageModeShared];
+        if (!indexBuffer) return false;
+      }
       id<MTLTexture> target = [device newTextureWithDescriptor:td];
       id<MTLBuffer> counter = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
       memset(counter.contents, 0, 4);
@@ -145,7 +163,19 @@ int main(int argc, const char** argv) {
       [enc setVertexBytes:&tri length:4 atIndex:0];
       [enc setFragmentBuffer:tlab offset:0 atIndex:kTlabBuffer];
       [enc setFragmentBuffer:counter offset:0 atIndex:kCounterBuffer];
-      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      if (params) {
+        [enc setVertexBuffer:tlab offset:0 atIndex:kTlabBuffer];
+        if (params->indexed) {
+          [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:3 indexType:MTLIndexTypeUInt16
+                         indexBuffer:indexBuffer indexBufferOffset:0 instanceCount:1
+                          baseVertex:params->baseVertex baseInstance:params->baseInstance];
+        } else {
+          [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:NSUInteger(params->baseVertex) vertexCount:3
+                 instanceCount:1 baseInstance:params->baseInstance];
+        }
+      } else {
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      }
       [enc endEncoding];
       id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
       [ce setComputePipelineState:resolve];
@@ -214,6 +244,68 @@ int main(int argc, const char** argv) {
     printf("frag_gpu: fma: %d samples differ from the MSL reference, %d strict results not 0 (%d contracted results nonzero)\n",
            fmaDiff, strictBad, fusedNonzero);
     if (fmaDiff || strictBad) ++failures;
+
+    if (argc == 8) {
+      id<MTLFunction> fn = load(argv[4]);
+      if (!fn) return 1;
+      id<MTLRenderPipelineState> subgroup = pipeline(fn);
+      id<MTLRenderPipelineState> subgroupRef = pipeline([source newFunctionWithName:@"ref_subgroup"]);
+      Run got, want;
+      if (!subgroup || !subgroupRef || !draw(subgroup, 1, got) || !draw(subgroupRef, 1, want)) return 1;
+      bool multipleLanes = false;
+      int wrong = 0;
+      for (size_t i = 0; i < got.texels.size(); i += 4) {
+        const float width = got.texels[i], lane = got.texels[i + 1];
+        wrong += !(width > 0 && width == want.texels[i] && lane >= 0 && lane < width);
+        multipleLanes |= lane != got.texels[1];
+      }
+      if (wrong || !multipleLanes)
+        fprintf(stderr, "frag_gpu: subgroup builtins: %d invalid samples, multiple lanes = %d\n", wrong, multipleLanes);
+      failures += wrong || !multipleLanes;
+    }
+
+    if (argc == 8) {
+      id<MTLFunction> samplePosition = load(argv[5]);
+      id<MTLRenderPipelineState> state = samplePosition ? pipeline(samplePosition) : nil;
+      Run sampleRun;
+      if (!state || !draw(state, 1, sampleRun)) return 1;
+      std::array<MTLSamplePosition, kSamples> positions{};
+      [device getDefaultSamplePositions:positions.data() count:positions.size()];
+      for (size_t i = 0; i < sampleRun.texels.size(); i += 4) {
+        const auto& pos = positions[(i / 4) % kSamples];
+        if (sampleRun.texels[i] != pos.x || sampleRun.texels[i + 1] != pos.y ||
+            sampleRun.texels[i + 2] != pos.x || sampleRun.texels[i + 3] != pos.y)
+          return fprintf(stderr, "frag_gpu: incorrect sample position at sample %zu\n", i / 4), 1;
+      }
+
+      auto matchesColor = [](const Run& run, const std::array<float, 4>& expected) {
+        for (size_t i = 0; i < run.texels.size(); i += 4)
+          if (memcmp(&run.texels[i], expected.data(), 4 * sizeof(float))) return false;
+        return true;
+      };
+      id<MTLFunction> view = load(argv[6]);
+      id<MTLRenderPipelineState> viewPipeline = view ? pipeline(view) : nil;
+      Run viewRendered;
+      if (!viewPipeline || !draw(viewPipeline, 1, viewRendered) ||
+          !matchesColor(viewRendered, {1, 0, 13, 1}))
+        return fprintf(stderr, "frag_gpu: expected zero for the single-view ViewIndex\\n"), 1;
+
+      id<MTLFunction> readDraw = [source newFunctionWithName:@"read_draw_parameters"];
+      if (!readDraw) return 1;
+      const std::array<DrawParameters, 2> draws{{{false, 6, 5}, {true, -3, 11}}};
+      for (bool relative : {false, true}) {
+        spirv2air::Options options;
+        options.vertexIndexRelativeToBase = relative;
+        id<MTLFunction> vertex = load(argv[7], options);
+        id<MTLRenderPipelineState> drawPipeline = vertex ? pipeline(readDraw, vertex) : nil;
+        Run rendered;
+        if (!drawPipeline || !draw(drawPipeline, 1, rendered, &draws[0]) ||
+            !matchesColor(rendered, {relative ? 0.f : 2.f, 5, 6, 5}) ||
+            !draw(drawPipeline, 1, rendered, &draws[1]) ||
+            !matchesColor(rendered, {relative ? 2.f : 1.f, 11, -3, 11}))
+          return fprintf(stderr, "frag_gpu: incorrect draw parameter result (relative = %d)\n", relative), 1;
+      }
+    }
     return failures ? 1 : 0;
   }
 }

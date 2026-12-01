@@ -1,0 +1,19 @@
+; 当两种来源同时存在时，WorkgroupSize 的 4×3×2 优先于 LocalSizeId 的 2×3×5。
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionModeId %main LocalSizeId %two %three %five
+               OpDecorate %size BuiltIn WorkgroupSize
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+         %two = OpConstant %uint 2
+       %three = OpConstant %uint 3
+        %five = OpConstant %uint 5
+       %uint3 = OpTypeVector %uint 3
+        %four = OpConstant %uint 4
+        %size = OpConstantComposite %uint3 %four %three %two
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+               OpReturn
+               OpFunctionEnd

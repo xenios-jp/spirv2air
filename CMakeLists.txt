@@ -162,6 +162,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(subgroup_ballot compute/subgroup_ballot.comp.spvasm vulkan1.3)
   assemble(subgroup_integer_arithmetic compute/subgroup_integer_arithmetic.comp.spvasm vulkan1.3)
   assemble(subgroup_float_arithmetic compute/subgroup_float_arithmetic.comp.spvasm vulkan1.3)
+  assemble(subgroup_compute_builtins compute/subgroup_builtins.comp.spvasm vulkan1.3)
+  assemble(subgroup_fragment_builtins frag/subgroup_builtins.frag.spvasm vulkan1.3)
+  assemble(draw_parameters frag/draw_parameters.vert.spvasm vulkan1.1)
+  assemble(view_index frag/view_index.frag.spvasm vulkan1.1)
+  assemble(sample_position frag/sample_position.frag.spvasm vulkan1.3)
+  assemble(workgroup_size_literals compute/workgroup_size_literals.comp.spvasm vulkan1.3)
+  assemble(local_size_id compute/local_size_id.comp.spvasm vulkan1.3)
   assemble(matrix_instructions compute/matrix_instructions.comp.spvasm vulkan1.3)
   assemble(tex3d_projected tex/tex3d_projected.frag.spvasm vulkan1.1)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
@@ -177,6 +184,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
+                                   ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
+                                   ${draw_parameters_SPV} ${view_index_SPV} ${sample_position_SPV}
+                                   ${workgroup_size_literals_SPV} ${local_size_id_SPV}
                                    ${matrix_instructions_SPV} ${tex3d_projected_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
@@ -300,6 +310,26 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_tex3d_projected_translate COMMAND spirv2air_cli ${tex3d_projected_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/tex3d_projected.metallib)
     set_tests_properties(cpu_tex3d_projected_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_subgroup_compute_builtins COMMAND spirv2air_cli ${subgroup_compute_builtins_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/subgroup-compute-builtins.metallib --buffer 0:0:0)
+    add_test(NAME cpu_subgroup_fragment_builtins COMMAND spirv2air_cli ${subgroup_fragment_builtins_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/subgroup-fragment-builtins.metallib)
+    set_tests_properties(cpu_subgroup_compute_builtins cpu_subgroup_fragment_builtins PROPERTIES LABELS CPU)
+    add_test(NAME cpu_draw_parameters_builtins COMMAND spirv2air_cli ${draw_parameters_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/draw_parameters.metallib)
+    set_tests_properties(cpu_draw_parameters_builtins PROPERTIES LABELS CPU)
+    add_test(NAME cpu_view_index_builtins COMMAND spirv2air_cli ${view_index_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/view_index.metallib)
+    set_tests_properties(cpu_view_index_builtins PROPERTIES LABELS CPU)
+    add_test(NAME cpu_sample_position_builtins COMMAND spirv2air_cli ${sample_position_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/sample_position.metallib)
+    set_tests_properties(cpu_sample_position_builtins PROPERTIES LABELS CPU)
+    add_test(NAME cpu_workgroup_size_literals_builtins COMMAND spirv2air_cli ${workgroup_size_literals_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/workgroup_size_literals.metallib)
+    set_tests_properties(cpu_workgroup_size_literals_builtins PROPERTIES LABELS CPU)
+    add_test(NAME cpu_local_size_id_builtins COMMAND spirv2air_cli ${local_size_id_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/local_size_id.metallib)
+    set_tests_properties(cpu_local_size_id_builtins PROPERTIES LABELS CPU)
     if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
       add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
@@ -313,6 +343,20 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     execute_process(COMMAND xcrun -sdk iphoneos --find metal-objdump OUTPUT_VARIABLE s2a_objdump
       OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE s2a_objdump_result)
     if(s2a_validate_result EQUAL 0 AND s2a_objdump_result EQUAL 0)
+      foreach(size_fixture IN ITEMS workgroup_size_literals local_size_id)
+        if(size_fixture STREQUAL "workgroup_size_literals")
+          set(expected_size 24)
+        else()
+          set(expected_size 30)
+        endif()
+        add_test(NAME apple_tools_${size_fixture} COMMAND ${CMAKE_COMMAND}
+          -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${${size_fixture}_SPV} -DARGS=
+          "-DEXPECT=air[.]max_work_group_size[^,]*, i32 ${expected_size}[^0-9]"
+          -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+          -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-${size_fixture}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+        set_tests_properties(apple_tools_${size_fixture} PROPERTIES LABELS CPU)
+      endforeach()
       add_test(NAME apple_tools_half_arithmetic COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${half_arithmetic_SPV}
         "-DEXPECT=air[.]fma[.]f16"
@@ -410,9 +454,11 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
              ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
-             ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV})
+             ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
+             ${subgroup_compute_builtins_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
-    add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV})
+    add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
+      ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})
     add_test(NAME strict_fma_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_fma_SPV})
     add_test(NAME flat_gpu COMMAND flat_gpu ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV})

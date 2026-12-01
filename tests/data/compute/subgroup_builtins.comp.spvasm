@@ -1,0 +1,53 @@
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %width %lane %group %output
+               OpExecutionMode %main LocalSize 128 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %width BuiltIn SubgroupSize
+               OpDecorate %lane BuiltIn SubgroupLocalInvocationId
+               OpDecorate %group BuiltIn SubgroupId
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+       %three = OpConstant %uint 3
+       %count = OpConstant %uint 384
+       %words = OpTypeArray %uint %count
+       %block = OpTypeStruct %words
+     %inputTy = OpTypePointer Input %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %inputTy Input
+       %width = OpVariable %inputTy Input
+        %lane = OpVariable %inputTy Input
+       %group = OpVariable %inputTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %localIndex = OpLoad %uint %local
+       %widthValue = OpLoad %uint %width
+        %laneValue = OpLoad %uint %lane
+       %groupValue = OpLoad %uint %group
+
+; 每个线程写三个连续的输出字，互不覆盖。
+    %index0 = OpIMul %uint %localIndex %three
+    %index1 = OpIAdd %uint %index0 %one
+    %index2 = OpIAdd %uint %index0 %two
+      %ptr0 = OpAccessChain %wordTy %output %zero %index0
+      %ptr1 = OpAccessChain %wordTy %output %zero %index1
+      %ptr2 = OpAccessChain %wordTy %output %zero %index2
+               OpStore %ptr0 %widthValue
+               OpStore %ptr1 %laneValue
+               OpStore %ptr2 %groupValue
+               OpReturn
+               OpFunctionEnd
