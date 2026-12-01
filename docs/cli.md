@@ -10,7 +10,7 @@ The first two arguments are an input SPIR-V file and an output metallib file. Th
 
 | Option | Meaning |
 | --- | --- |
-| `--buffer SET:BINDING:INDEX` | Compute buffer binding to Metal buffer index (repeat per resource) |
+| `--buffer SET:BINDING:INDEX` | Direct buffer binding to a Metal slot. Fixed uniform and storage buffer arrays use consecutive slots starting at INDEX. |
 | `--texture SET:BINDING:INDEX` | Compute texture binding to Metal texture index (repeat per resource) |
 | `--push-constant INDEX` | Metal buffer index for a compute push-constant block |
 | `--function-constant-set SET` | Map that descriptor set's uint4 uniforms to Metal function constants ([binding contract](bindings.md#function-constants)) |

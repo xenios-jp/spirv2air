@@ -37,7 +37,7 @@ struct Result {
 // (set, binding) across modules.
 struct ResourceBinding {
   uint32_t set = 0, binding = 0;
-  uint32_t buffer = 0;   // [[buffer(n)]]: storage buffers, and uniform buffers
+  uint32_t buffer = 0;   // [[buffer(n)]]: first slot of a fixed buffer array, or a single buffer
   uint32_t texture = 0;  // [[texture(n)]]: sampled images and storage images
 };
 

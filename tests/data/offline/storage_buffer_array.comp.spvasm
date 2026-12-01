@@ -1,0 +1,44 @@
+; Each workgroup indexes a different descriptor and copies a field with an index-dependent increment.
+OpCapability Shader
+OpCapability StorageBufferArrayDynamicIndexing
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %group_id %buffers
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %group_id BuiltIn WorkgroupId
+OpDecorate %record Block
+OpMemberDecorate %record 0 Offset 0
+OpMemberDecorate %record 1 Offset 4
+OpDecorate %buffers DescriptorSet 1
+OpDecorate %buffers Binding 2
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%seven = OpConstant %uint 7
+%record = OpTypeStruct %uint %uint
+%descriptors = OpTypeArray %record %three
+%input_ptr = OpTypePointer Input %uint3
+%descriptor_ptr = OpTypePointer StorageBuffer %descriptors
+%record_ptr = OpTypePointer StorageBuffer %record
+%field_ptr = OpTypePointer StorageBuffer %uint
+%function = OpTypeFunction %void
+%group_id = OpVariable %input_ptr Input
+%buffers = OpVariable %descriptor_ptr StorageBuffer
+%main = OpFunction %void None %function
+%entry = OpLabel
+%position = OpLoad %uint3 %group_id
+%group = OpCompositeExtract %uint %position 0
+%permuted = OpIAdd %uint %group %two
+%index = OpUMod %uint %permuted %three
+%buffer = OpAccessChain %record_ptr %buffers %index
+%source = OpAccessChain %field_ptr %buffer %zero
+%input = OpLoad %uint %source
+%increment = OpIAdd %uint %group %seven
+%output = OpIAdd %uint %input %increment
+%target = OpAccessChain %field_ptr %buffers %index %one
+OpStore %target %output
+OpReturn
+OpFunctionEnd

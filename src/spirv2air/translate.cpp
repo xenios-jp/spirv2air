@@ -155,12 +155,13 @@ struct MemberDecorations {
   std::vector<uint32_t> offset, builtin;
   std::vector<MatrixLayout> matrices;
   std::set<uint32_t> invariant;
+  std::set<uint32_t> nonWritableMembers;
   bool nonWritable = false;
 };
 
 // Where an OpVariable or access chain points.
 struct Pointer {
-  enum Kind : uint8_t { Invalid, Private, Buffer, Resource, Attachment, FunctionConstant } kind = Invalid;
+  enum Kind : uint8_t { Invalid, Private, Buffer, BufferArray, Resource, Attachment, FunctionConstant } kind = Invalid;
   uint32_t type = kNone;      // SPIR-V pointee type
   Value* ptr = nullptr;       // Private: pointer to type's LLVM type; Buffer: i8 addrspace(N)* base
   Value* offset = nullptr;    // Buffer: i64 byte offset from ptr
@@ -211,6 +212,8 @@ class Translator {
   void buildComputeSignature();
   const char* subgroupInput(uint32_t builtin) const;
   void addDirectResourceArg(uint32_t var);
+  void addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpace, bool readOnly);
+  void initDirectBuffer(Pointer& pointer, uint32_t var);
   void addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn, uint32_t samplePosition);
   void buildEntry();
   void buildComputeEntry();
@@ -376,6 +379,12 @@ class Translator {
     uint32_t variable;
     std::function<Value*()> value;
   };
+  static constexpr unsigned kBufferSlots = 31;
+  struct DirectBuffer {
+    uint32_t variable = 0;
+    unsigned arg = 0;
+  };
+  std::array<DirectBuffer, kBufferSlots> directBuffers_{};
   std::vector<Type*> argTypes_;
   std::vector<std::vector<Metadata*>> argMD_;
   std::vector<Output> outputs_;
@@ -552,6 +561,8 @@ void Translator::decode() {
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
             c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
+            c != spv::CapabilityUniformBufferArrayDynamicIndexing &&
+            c != spv::CapabilityStorageBufferArrayDynamicIndexing &&
             c != spv::CapabilityVulkanMemoryModel &&
             c != spv::CapabilitySignedZeroInfNanPreserve &&
             c != spv::CapabilityInt8 && c != spv::CapabilityInt16 &&
@@ -687,6 +698,7 @@ void Translator::decode() {
           case spv::DecorationNonWritable:
             d.nonWritable = true;
             break;
+          case spv::DecorationAliased: case spv::DecorationRestrict: break;
           case spv::DecorationCoherent: break;  // device atomics are coherent already (the ZPD counter)
           case spv::DecorationBlock:
           case spv::DecorationNonReadable:
@@ -715,7 +727,10 @@ void Translator::decode() {
           case spv::DecorationColMajor: d.matrices[member].rowMajor = false; break;
           case spv::DecorationBuiltIn: d.builtin[member] = in.operand(3); break;
           case spv::DecorationInvariant: d.invariant.insert(member); break;
-          case spv::DecorationNonWritable: d.nonWritable = true; break;
+          case spv::DecorationNonWritable:
+            d.nonWritable = true;
+            d.nonWritableMembers.insert(member);
+            break;
           case spv::DecorationRestrict:
           case spv::DecorationCoherent:  // the ZPD counter: device-scope atomics are its only accesses
           case spv::DecorationNonReadable: break;
@@ -1480,33 +1495,69 @@ const ResourceBinding& Translator::binding(uint32_t var) const {
   fail("no binding for descriptor set " + std::to_string(d.set) + " binding " + std::to_string(d.binding));
 }
 
+void Translator::addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpace, bool readOnly) {
+  const auto& resource = type(type(varType_[var]).elem);
+  const bool array = resource.op == spv::OpTypeArray;
+  const uint32_t block = array ? resource.elem : type(varType_[var]).elem;
+  const auto& blockType = type(block);
+  if (blockType.op != spv::OpTypeStruct) fail("buffer descriptor array must be a fixed array of blocks");
+  const unsigned count = array ? resource.count : 1;
+  if (!count || index >= kBufferSlots || count > kBufferSlots - index)
+    fail("buffer binding exceeds Metal buffer slots");
+  readOnly |= memberDecor_[block].nonWritableMembers.size() == blockType.members.size();
+
+  auto S = [&](const std::string& s) { return m_.mdString(s); };
+  auto I = [&](int64_t v) { return m_.mdValue(m_.constInt(i32_, v)); };
+  for (unsigned i = 0; i < count; ++i) {
+    const unsigned slot = index + i;
+    auto& existing = directBuffers_[slot];
+    if (existing.variable) {
+      const auto& a = decor_[existing.variable];
+      const auto& b = decor_[var];
+      if (a.set == kNone || a.binding == kNone || a.set != b.set || a.binding != b.binding ||
+          argTypes_[existing.arg]->n != addrSpace)
+        fail("incompatible descriptors share a Metal buffer slot");
+      if (!readOnly) argMD_[existing.arg][4] = S("air.read_write");
+      continue;
+    }
+    const unsigned arg = addArg(m_.ptrTy(i8_, addrSpace),
+                                {S("air.buffer"), S("air.location_index"), I(slot), I(1),
+                                 S(readOnly ? "air.read" : "air.read_write"), S("air.address_space"), I(addrSpace),
+                                 S("air.arg_type_size"), I(1), S("air.arg_type_align_size"), I(1),
+                                 S("air.arg_type_name"), S("uchar"), S("air.arg_name"), S("buffer" + std::to_string(slot))});
+    existing = {var, arg};
+  }
+  argOfInput_[var] = int(directBuffers_[index].arg);
+}
+
+void Translator::initDirectBuffer(Pointer& pointer, uint32_t var) {
+  pointer.kind = type(pointer.type).op == spv::OpTypeArray ? Pointer::BufferArray : Pointer::Buffer;
+  pointer.ptr = main_->args[argOfInput_.at(var)];
+  pointer.addrSpace = pointer.ptr->type->n;
+  pointer.offset = m_.constInt(i64_, 0);
+}
+
 void Translator::addDirectResourceArg(uint32_t var) {
   auto S = [&](const std::string& s) { return m_.mdString(s); };
   auto I = [&](int64_t v) { return m_.mdValue(m_.constInt(i32_, v)); };
   const SType& pt = type(varType_[var]);
   const Decorations& d = decor_[var];
   std::string what = "variable %" + std::to_string(var);
-  auto bufferArg = [&](unsigned index, unsigned addrSpace, bool readOnly) {
-    argOfInput_[var] = int(
-        addArg(m_.ptrTy(i8_, addrSpace),
-               {S("air.buffer"), S("air.location_index"), I(index), I(1), S(readOnly ? "air.read" : "air.read_write"),
-                S("air.address_space"), I(addrSpace), S("air.arg_type_size"), I(1), S("air.arg_type_align_size"),
-                I(1), S("air.arg_type_name"), S("uchar"), S("air.arg_name"), S("buffer" + std::to_string(index))}));
-  };
+  const uint32_t block = type(pt.elem).op == spv::OpTypeArray ? type(pt.elem).elem : pt.elem;
   switch (pt.storage) {
     case spv::StorageClassStorageBuffer:
-      bufferArg(binding(var).buffer, 1, memberDecor_[pt.elem].nonWritable || d.nonWritable);
+      addDirectBuffer(var, binding(var).buffer, 1, d.nonWritable);
       break;
     case spv::StorageClassUniform:
-      // BufferBlock is the SPIR-V 1.0 spelling of a StorageBuffer block; a plain Block is a uniform buffer.
-      if (decor_[pt.elem].bufferBlock)
-        bufferArg(binding(var).buffer, 1, memberDecor_[pt.elem].nonWritable || d.nonWritable);
+      // BufferBlock is the SPIR-V 1.0 spelling of a StorageBuffer block.
+      if (decor_[block].bufferBlock)
+        addDirectBuffer(var, binding(var).buffer, 1, d.nonWritable);
       else
-        bufferArg(binding(var).buffer, 2, true);
+        addDirectBuffer(var, binding(var).buffer, 2, true);
       break;
     case spv::StorageClassPushConstant:
       if (options_.pushConstantBuffer < 0) fail("push constants without Options::pushConstantBuffer");
-      bufferArg(uint32_t(options_.pushConstantBuffer), 2, true);
+      addDirectBuffer(var, uint32_t(options_.pushConstantBuffer), 2, true);
       break;
     case spv::StorageClassUniformConstant: {
       const SType& image = type(pt.elem);
@@ -1625,10 +1676,7 @@ void Translator::buildComputeEntry() {
       case spv::StorageClassStorageBuffer:
       case spv::StorageClassUniform:
       case spv::StorageClassPushConstant:
-        p.kind = Pointer::Buffer;
-        p.ptr = main_->args[argOfInput_.at(var)];
-        p.addrSpace = p.ptr->type->n;
-        p.offset = m_.constInt(i64_, 0);
+        initDirectBuffer(p, var);
         break;
       case spv::StorageClassUniformConstant:
         p.kind = Pointer::Resource;
@@ -1684,10 +1732,7 @@ void Translator::buildEntry() {
     switch (pt.storage) {
       case spv::StorageClassUniform:
         if (directBindings()) {
-          p.kind = Pointer::Buffer;
-          p.ptr = main_->args[argOfInput_.at(var)];
-          p.addrSpace = p.ptr->type->n;
-          p.offset = m_.constInt(i64_, 0);
+          initDirectBuffer(p, var);
           break;
         }
         if (isFunctionConstant(var)) {
@@ -1701,10 +1746,7 @@ void Translator::buildEntry() {
         break;
       case spv::StorageClassStorageBuffer: {
         if (directBindings()) {
-          p.kind = Pointer::Buffer;
-          p.ptr = main_->args[argOfInput_.at(var)];
-          p.addrSpace = p.ptr->type->n;
-          p.offset = m_.constInt(i64_, 0);
+          initDirectBuffer(p, var);
           break;
         }
         bool readOnly = memberDecor_[pt.elem].nonWritable;
@@ -1721,10 +1763,7 @@ void Translator::buildEntry() {
         break;
       }
       case spv::StorageClassPushConstant:
-        p.kind = Pointer::Buffer;
-        p.ptr = main_->args[argOfInput_.at(var)];
-        p.addrSpace = p.ptr->type->n;
-        p.offset = m_.constInt(i64_, 0);
+        initDirectBuffer(p, var);
         break;
       case spv::StorageClassUniformConstant:
         if (directBindings()) {
@@ -2249,6 +2288,24 @@ void Translator::store(const Pointer& p, Value* v, bool isVolatile) {
 
 Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsigned n) {
   Pointer r = base;
+  if (n && base.kind == Pointer::BufferArray) {
+    const auto& array = type(base.type);
+    const unsigned firstSlot = binding(base.variable).buffer;
+    if (isConstant(idx[0])) {
+      const uint32_t element = constU32(idx[0]);
+      if (element >= array.count) fail("descriptor array index out of range");
+      r.ptr = main_->args[directBuffers_[firstSlot + element].arg];
+    } else {
+      Value* index = val(idx[0]);
+      for (unsigned i = 1; i < array.count; ++i) {
+        Value* match = b_->icmp(I_EQ, index, m_.constInt(index->type, i));
+        r.ptr = b_->select(match, main_->args[directBuffers_[firstSlot + i].arg], r.ptr);
+      }
+    }
+    r.kind = Pointer::Buffer;
+    r.type = array.elem;
+    return accessChain(r, idx + 1, n - 1);
+  }
   uint32_t t = base.type;
   if (base.kind == Pointer::Private) {
     ValueList gidx{cint(0)};

@@ -1,0 +1,72 @@
+; Read scalar and array views of the same descriptor in both declaration orders.
+; A separate output buffer sits between the declarations of the first alias pair.
+OpCapability Shader
+OpCapability UniformBufferArrayDynamicIndexing
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %group_id %first_scalar %output %first_array %second_array %second_scalar
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %group_id BuiltIn WorkgroupId
+OpDecorate %record Block
+OpMemberDecorate %record 0 Offset 0
+OpDecorate %output_block Block
+OpMemberDecorate %output_block 0 Offset 0
+OpDecorate %words ArrayStride 4
+OpDecorate %first_scalar DescriptorSet 1
+OpDecorate %first_scalar Binding 2
+OpDecorate %first_scalar Aliased
+OpDecorate %first_array DescriptorSet 1
+OpDecorate %first_array Binding 2
+OpDecorate %first_array Aliased
+OpDecorate %second_array DescriptorSet 1
+OpDecorate %second_array Binding 4
+OpDecorate %second_array Aliased
+OpDecorate %second_scalar DescriptorSet 1
+OpDecorate %second_scalar Binding 4
+OpDecorate %second_scalar Aliased
+OpDecorate %output DescriptorSet 1
+OpDecorate %output Binding 3
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%record = OpTypeStruct %uint
+%descriptors = OpTypeArray %record %two
+%words = OpTypeArray %uint %two
+%output_block = OpTypeStruct %words
+%input_ptr = OpTypePointer Input %uint3
+%descriptor_ptr = OpTypePointer Uniform %descriptors
+%scalar_ptr = OpTypePointer Uniform %record
+%uniform_ptr = OpTypePointer Uniform %uint
+%output_ptr = OpTypePointer StorageBuffer %output_block
+%word_ptr = OpTypePointer StorageBuffer %uint
+%function = OpTypeFunction %void
+%group_id = OpVariable %input_ptr Input
+%first_scalar = OpVariable %scalar_ptr Uniform
+%output = OpVariable %output_ptr StorageBuffer
+%first_array = OpVariable %descriptor_ptr Uniform
+%second_array = OpVariable %descriptor_ptr Uniform
+%second_scalar = OpVariable %scalar_ptr Uniform
+%main = OpFunction %void None %function
+%entry = OpLabel
+%position = OpLoad %uint3 %group_id
+%group = OpCompositeExtract %uint %position 0
+%fixed_ptr = OpAccessChain %uniform_ptr %first_array %one %zero
+%fixed = OpLoad %uint %fixed_ptr
+%first_scalar_ptr = OpAccessChain %uniform_ptr %first_scalar %zero
+%first_scalar_value = OpLoad %uint %first_scalar_ptr
+%first_array_ptr = OpAccessChain %uniform_ptr %first_array %group %zero
+%first_array_value = OpLoad %uint %first_array_ptr
+%second_array_ptr = OpAccessChain %uniform_ptr %second_array %group %zero
+%second_array_value = OpLoad %uint %second_array_ptr
+%second_scalar_ptr = OpAccessChain %uniform_ptr %second_scalar %zero
+%second_scalar_value = OpLoad %uint %second_scalar_ptr
+%first_sum = OpIAdd %uint %first_scalar_value %first_array_value
+%second_sum = OpIAdd %uint %second_scalar_value %second_array_value
+%dynamic_sum = OpIAdd %uint %first_sum %second_sum
+%sum = OpIAdd %uint %fixed %dynamic_sum
+%target = OpAccessChain %word_ptr %output %zero %group
+OpStore %target %sum
+OpReturn
+OpFunctionEnd

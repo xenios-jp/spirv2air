@@ -159,7 +159,7 @@ Anything outside the subset above is rejected with a diagnostic. Some unrelated 
 | Constants | Specialization constants | Not implemented yet (function constants cover the xenia case) |
 | Math | `GLSL.std.450` operations not listed above: `Determinant`, `MatrixInverse` (no matrix types), `IMix`, `InterpolateAt*`, `PackDouble2x32`, `UnpackDouble2x32`; other extended instruction sets | Not implemented yet |
 | Varyings | Arrays, matrices, structs or blocks as varyings; 8-, 16- and 64-bit varyings | Not implemented yet |
-| Resources | Descriptor arrays and runtime descriptor indexing; graphics push constants | Not implemented yet |
+| Resources | Runtime-sized and multidimensional descriptor arrays; descriptor arrays beyond fixed direct-bound buffers; graphics push constants | Not implemented yet |
 | Images | Storage images and image writes; graphics `OpImageFetch`; sampling from compute shaders | Not implemented yet |
 | Sampling | Depth-compare, gather, projective and sparse sampling; `MinLod` and `ConstOffset` operands | Not implemented yet |
 | Atomics and memory | Non-relaxed memory order; standalone memory barriers | Need a Metal 3.2 (newer OS) target |

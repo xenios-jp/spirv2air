@@ -1,0 +1,48 @@
+; Two views of one descriptor use different layouts and share the bytes at offset four.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %reader %writer
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %read_block Block
+OpDecorate %write_block Block
+OpMemberDecorate %read_block 0 Offset 0
+OpMemberDecorate %read_block 1 Offset 4
+OpMemberDecorate %write_block 0 Offset 4
+OpMemberDecorate %write_block 1 Offset 8
+OpMemberDecorate %write_block 2 Offset 12
+OpMemberDecorate %write_block 2 NonWritable
+OpDecorate %reader DescriptorSet 0
+OpDecorate %reader Binding 2
+OpDecorate %reader NonWritable
+OpDecorate %reader Aliased
+OpDecorate %writer DescriptorSet 0
+OpDecorate %writer Binding 2
+OpDecorate %writer Aliased
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%read_block = OpTypeStruct %uint %uint
+%write_block = OpTypeStruct %uint %uint %uint
+%read_ptr = OpTypePointer StorageBuffer %read_block
+%write_ptr = OpTypePointer StorageBuffer %write_block
+%ptr = OpTypePointer StorageBuffer %uint
+%function = OpTypeFunction %void
+%reader = OpVariable %read_ptr StorageBuffer
+%writer = OpVariable %write_ptr StorageBuffer
+%main = OpFunction %void None %function
+%entry = OpLabel
+%seed_ptr = OpAccessChain %ptr %reader %zero
+%seed = OpLoad %uint %seed_ptr
+%value = OpIAdd %uint %seed %three
+%target = OpAccessChain %ptr %writer %zero
+OpStore %target %value
+%view_ptr = OpAccessChain %ptr %reader %one
+%observed = OpLoad %uint %view_ptr
+%result = OpIMul %uint %observed %two
+%result_ptr = OpAccessChain %ptr %writer %one
+OpStore %result_ptr %result
+OpReturn
+OpFunctionEnd
