@@ -210,11 +210,14 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     set_tests_properties(cli_half_invalid PROPERTIES LABELS CPU WILL_FAIL TRUE)
     add_test(NAME cpu_ieee_translate COMMAND spirv2air_cli ${ieee_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/ieee-output.metallib --buffer 0:0:0 --buffer 0:1:1)
-    add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
-      -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
-      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/dump-check
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/dump_cpu.cmake)
-    set_tests_properties(cpu_ieee_translate cpu_dump_roundtrip PROPERTIES LABELS CPU)
+    set_tests_properties(cpu_ieee_translate PROPERTIES LABELS CPU)
+    if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
+      add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/dump-check
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/dump_cpu.cmake)
+      set_tests_properties(cpu_dump_roundtrip PROPERTIES LABELS CPU)
+    endif()
     # Optional: Apple's public validator and disassembler from the Metal toolchain accept the iOS libraries.
     execute_process(COMMAND xcrun -sdk iphoneos --find metal-validate OUTPUT_VARIABLE s2a_validate
       OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE s2a_validate_result)

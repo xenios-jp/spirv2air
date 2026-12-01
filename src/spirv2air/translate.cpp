@@ -10,11 +10,13 @@
 #include <spirv/unified1/GLSL.std.450.h>
 
 #include <algorithm>
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#endif
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -40,6 +42,7 @@
 namespace spirv2air {
 namespace {
 
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
 // Per-stage wall time, summed over all modules and printed at exit when S2A_STAGE_TIMES is set in the environment.
 struct StageTimer {
   static constexpr const char* kNames[7] = {"translate", "promoteAllocas", "scalarize", "cse",
@@ -66,6 +69,7 @@ struct StageTimer {
     last = now;
   }
 };
+#endif
 
 using namespace airbc;
 
@@ -3362,6 +3366,7 @@ std::vector<uint8_t> Translator::run() {
   textureTypes_[spv::DimCube | kArrayedKey] = m_.structTy("struct._texture_cube_array_t");
   textureTypes_[spv::Dim3D] = m_.structTy("struct._texture_3d_t");
 
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   StageTimer timer;
   // Debugging aid: S2A_DUMP_DIR=<dir> writes the module's bitcode after every pass (NN_pass.bc, for llvm-dis).
   const char* dumpDir = std::getenv("S2A_DUMP_DIR");
@@ -3381,6 +3386,7 @@ std::vector<uint8_t> Translator::run() {
     snprintf(path, sizeof path, "%s/%02d_%s.bc", dumpDir, dumpIndex++, pass);
     if (FILE* f = fopen(path, "wb")) fwrite(bc.data(), 1, bc.size(), f), fclose(f);
   };
+#endif
   decode();
   buildSignature();
   buildEntry();
@@ -3400,45 +3406,69 @@ std::vector<uint8_t> Translator::run() {
                removed.forwardedExtracts || removed.deadPhis || removed.deadInsts;
     }
   }
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   timer.lap(0);
   dump("translate");
+#endif
   promoteAllocas(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   dump("promoteAllocas");
   timer.lap(1);
+#endif
   scalarizeFunction(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   dump("scalarize");
   timer.lap(2);
+#endif
   // Private memory forwarding only in vertex functions (vertex and tessellation evaluation): in pixel shaders it
   // leaves Apple's compiled code and compile work as they were.
   cseFunction(m_, main_, !compute() && model_ != spv::ExecutionModelFragment);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   dump("cse");
   timer.lap(3);
+#endif
   simplifyInstructions(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   dump("simplifyInstructions");
+#endif
   cleanupFunction(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   dump("cleanup");
+#endif
   // Thread the Xenos dispatch loop's known jumps (Options::jumpThread), then clean up.
   if (options_.jumpThread && jumpThread(m_, main_)) cleanupFunction(m_, main_);
   // Bypass empty blocks and if-convert small arms, then let cleanup merge and resolve what that leaves in a line.
   for (int round = 0; round < 8; ++round) {
     bool changed = simplifyCfg(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
     dump("simplifyCfg");
+#endif
     changed |= simplifyInstructions(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
     dump("simplifyInstructions");
+#endif
     if (!changed) break;
     cleanupFunction(m_, main_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
     dump("cleanup");
+#endif
   }
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   timer.lap(4);
+#endif
 #if !defined(NDEBUG) || defined(SPIRV2AIR_ENABLE_VERIFY)
   if (std::string problem = verifyFunction(main_); !problem.empty()) fail("malformed IR after cleanup: " + problem);
   if (std::string problem = verifyDominance(main_); !problem.empty()) fail("malformed IR after cleanup: " + problem);
 #endif
   finalizeMetadata();
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   dump("final");
+#endif
 
   std::vector<uint8_t> bitcode = writeBitcode(m_);
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   timer.lap(5);
+#endif
   mtlb::Function fn;
   fn.name = "main";
   fn.type = compute()                               ? mtlb::FunctionType::Kernel
@@ -3452,7 +3482,9 @@ std::vector<uint8_t> Translator::run() {
   fn.bitcode_size = bitcode.size();
   std::vector<uint8_t> out(mtlb::library_size(&fn, 1));
   out.resize(mtlb::write(out.data(), target_, &fn, 1));
+#ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   timer.lap(6);
+#endif
   return out;
 }
 

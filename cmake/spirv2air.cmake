@@ -8,6 +8,9 @@ if(SPIRV2AIR_BUILD_TRANSLATOR AND NOT SPIRV2AIR_SPIRV_HEADERS_DIR)
   find_path(SPIRV2AIR_SPIRV_HEADERS_DIR spirv/unified1/spirv.hpp
             PATHS /opt/homebrew/include /usr/local/include REQUIRED)
 endif()
+if(NOT DEFINED SPIRV2AIR_ENABLE_DIAGNOSTICS)
+  set(SPIRV2AIR_ENABLE_DIAGNOSTICS ON)
+endif()
 option(SPIRV2AIR_ENABLE_VERIFY "Verify IR structure and dominance after optimization" OFF)
 
 if(NOT TARGET mtlb)
@@ -37,7 +40,9 @@ if(SPIRV2AIR_BUILD_TRANSLATOR AND NOT TARGET spirv2air)
     $<BUILD_INTERFACE:${SPIRV2AIR_ROOT}/src/spirv2air> $<INSTALL_INTERFACE:include/spirv2air>
     PRIVATE "${SPIRV2AIR_ROOT}/src" "${SPIRV2AIR_SPIRV_HEADERS_DIR}")
   target_compile_features(spirv2air PUBLIC cxx_std_17)
-  target_compile_definitions(spirv2air PRIVATE $<$<BOOL:${SPIRV2AIR_ENABLE_VERIFY}>:SPIRV2AIR_ENABLE_VERIFY>)
+  target_compile_definitions(spirv2air PRIVATE
+    $<$<BOOL:${SPIRV2AIR_ENABLE_VERIFY}>:SPIRV2AIR_ENABLE_VERIFY>
+    $<$<BOOL:${SPIRV2AIR_ENABLE_DIAGNOSTICS}>:SPIRV2AIR_ENABLE_DIAGNOSTICS>)
   target_link_libraries(spirv2air PRIVATE airbc mtlb)
 endif()
 foreach(name mtlb airbc spirv2air)

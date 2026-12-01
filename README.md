@@ -46,6 +46,7 @@ ctest --test-dir build -L GPU --output-on-failure -j 1   # needs a Metal device
 | --- | --- | --- |
 | `SPIRV2AIR_SPIRV_HEADERS_DIR` | searched | SPIRV-Headers include directory |
 | `SPIRV2AIR_BUILD_TRANSLATOR` | `ON` | `OFF` builds only `airbc`, `mtlb` and `airkit`; no SPIRV-Headers needed, and no CLI or tests |
+| `SPIRV2AIR_ENABLE_DIAGNOSTICS` | `ON` | Enable optional IR dumps and stage timing |
 | `SPIRV2AIR_BUILD_CLI` | top level | Build `spirv2air_cli` |
 | `SPIRV2AIR_BUILD_TESTS` | top level | Build the tests (also gated by `BUILD_TESTING`) |
 | `SPIRV2AIR_BUILD_GPU_TESTS` | `ON` | Build the tests that need a Metal device |
