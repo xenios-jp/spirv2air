@@ -84,6 +84,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(fetch compute/fetch.spvasm vulkan1.0)
   assemble(bits compute/bits.spvasm vulkan1.1)
   assemble(ieee compute/ieee.spvasm vulkan1.1)
+  assemble(half_constants compute/half_constants.comp.spvasm vulkan1.3)
   assemble(pack compute/pack.spvasm vulkan1.1)
   assemble(strictmul compute/strictmul.spvasm vulkan1.1)
   assemble(strictmul_none compute/strictmul_none.spvasm spv1.3)
@@ -143,7 +144,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
                ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV} ${strict_math_SPV} ${strict_fma_SPV})
-  add_custom_target(test_data ALL DEPENDS ${fragment_terminate_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
+  add_custom_target(test_data ALL DEPENDS ${fragment_terminate_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
@@ -238,6 +239,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     execute_process(COMMAND xcrun -sdk iphoneos --find metal-objdump OUTPUT_VARIABLE s2a_objdump
       OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE s2a_objdump_result)
     if(s2a_validate_result EQUAL 0 AND s2a_objdump_result EQUAL 0)
+      add_test(NAME apple_tools_half_constants COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${half_constants_SPV}
+        "-DEXPECT=half 0xH3E00.*half 0xHB800.*half 0xH0001.*half 0xH8000.*half 0xH7C00.*half 0xHFC00.*half 0xH7E00.*half 0xHFE00"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-half-constants
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_half_constants PROPERTIES LABELS CPU)
       add_test(NAME apple_tools_local_copy_alignment COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${local_copy_alignment_SPV}
         "-DEXPECT=load i1, [^\r\n]* align 1[\r\n]+[ \t]*store i1 [^\r\n]* align 1[\r\n]"

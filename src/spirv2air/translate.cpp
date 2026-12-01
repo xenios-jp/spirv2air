@@ -757,7 +757,8 @@ void Translator::declareConstant(const Inst& in) {
   Constant* c = nullptr;
   switch (in.op) {
     case spv::OpConstant:
-      c = t == f32_ ? m_.constFPBits(f32_, in.operand(2)) : m_.constInt(t, int64_t(int32_t(in.operand(2))));
+      c = t->kind == Type::Int ? m_.constInt(t, int32_t(in.operand(2)))
+                              : m_.constFPBits(t, t == f16_ ? uint16_t(in.operand(2)) : in.operand(2));
       break;
     case spv::OpConstantTrue: c = m_.constInt(i1_, 1); break;
     case spv::OpConstantFalse: c = m_.constInt(i1_, 0); break;
