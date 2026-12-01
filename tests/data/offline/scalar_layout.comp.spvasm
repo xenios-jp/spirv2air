@@ -1,0 +1,95 @@
+; Exercise packed UBO loads, two physical layouts of a rectangular matrix, and a column copy.
+OpCapability Shader
+OpCapability Int8
+OpCapability UniformAndStorageBuffer8BitAccess
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %source %output
+OpExecutionMode %main LocalSize 4 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %vectors ArrayStride 12
+OpDecorate %source_cells ArrayStride 92
+OpDecorate %output_cells ArrayStride 84
+OpMemberDecorate %cell 0 Offset 0
+OpMemberDecorate %cell 1 Offset 4
+OpMemberDecorate %cell 2 Offset 29
+OpMemberDecorate %cell 3 Offset 32
+OpMemberDecorate %cell 3 ColMajor
+OpMemberDecorate %cell 3 MatrixStride 12
+OpMemberDecorate %cell 4 Offset 56
+OpMemberDecorate %cell 4 RowMajor
+OpMemberDecorate %cell 4 MatrixStride 8
+OpMemberDecorate %cell 5 Offset 80
+OpMemberDecorate %source_block 0 Offset 0
+OpDecorate %source_block Block
+OpMemberDecorate %output_block 0 Offset 0
+OpDecorate %output_block Block
+OpDecorate %source DescriptorSet 0
+OpDecorate %source Binding 2
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 6
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%uint3 = OpTypeVector %uint 3
+%byte = OpTypeInt 8 0
+%byte3 = OpTypeVector %byte 3
+%float3 = OpTypeVector %float 3
+%matrix = OpTypeMatrix %float3 2
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%four = OpConstant %uint 4
+%increment = OpConstant %byte 1
+%increments = OpConstantComposite %byte3 %increment %increment %increment
+%vectors = OpTypeArray %float3 %two
+%cell = OpTypeStruct %uint %vectors %byte3 %matrix %matrix %uint
+%source_cells = OpTypeArray %cell %four
+%output_cells = OpTypeRuntimeArray %cell
+%source_block = OpTypeStruct %source_cells
+%output_block = OpTypeStruct %output_cells
+%input_ptr = OpTypePointer Input %uint3
+%source_ptr = OpTypePointer Uniform %source_block
+%input_bytes = OpTypePointer Uniform %byte3
+%input_vec = OpTypePointer Uniform %float3
+%input_matrix = OpTypePointer Uniform %matrix
+%output_ptr = OpTypePointer StorageBuffer %output_block
+%output_bytes = OpTypePointer StorageBuffer %byte3
+%output_vec = OpTypePointer StorageBuffer %float3
+%output_matrix = OpTypePointer StorageBuffer %matrix
+%fn = OpTypeFunction %void
+%gid = OpVariable %input_ptr Input
+%source = OpVariable %source_ptr Uniform
+%output = OpVariable %output_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%position = OpLoad %uint3 %gid
+%index = OpCompositeExtract %uint %position 0
+%cell_index = OpBitwiseXor %uint %index %one
+%column_index = OpBitwiseAnd %uint %index %one
+%vector = OpAccessChain %input_vec %source %zero %cell_index %one %column_index
+%row_column = OpAccessChain %input_vec %source %zero %cell_index %four %column_index
+%packed = OpLoad %float3 %vector
+%gathered = OpLoad %float3 %row_column
+%out0 = OpAccessChain %output_vec %output %zero %index %one %zero
+%out1 = OpAccessChain %output_vec %output %zero %index %one %one
+OpStore %out0 %packed
+OpStore %out1 %gathered
+%columns_in = OpAccessChain %input_matrix %source %zero %cell_index %three
+%rows_in = OpAccessChain %input_matrix %source %zero %cell_index %four
+%columns = OpLoad %matrix %columns_in
+%rows = OpLoad %matrix %rows_in Volatile
+%columns_out = OpAccessChain %output_matrix %output %zero %index %three
+%rows_out = OpAccessChain %output_matrix %output %zero %index %four
+OpStore %columns_out %rows
+OpStore %rows_out %columns
+%replace = OpAccessChain %output_vec %output %zero %index %four %column_index
+%replacement = OpLoad %float3 %out0
+OpStore %replace %replacement Volatile
+%bytes_in = OpAccessChain %input_bytes %source %zero %cell_index %two
+%bytes = OpLoad %byte3 %bytes_in
+%added_bytes = OpIAdd %byte3 %bytes %increments
+%bytes_out = OpAccessChain %output_bytes %output %zero %index %two
+OpStore %bytes_out %added_bytes
+OpReturn
+OpFunctionEnd

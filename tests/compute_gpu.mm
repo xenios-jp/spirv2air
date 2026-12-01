@@ -884,6 +884,77 @@ bool testSubgroupBuiltins(const Context& c, const char* path) {
   return true;
 }
 
+bool runBufferLayout(const Context& c, const char* path, const char* test,
+                     const std::vector<uint32_t>& expected, uint32_t guard,
+                     const std::vector<uint32_t>& input = {}) {
+  spirv2air::Options options;
+  options.bindings = {{0, 6, 3}};
+  if (!input.empty()) options.bindings.push_back({0, 2, 5});
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 4);
+  if (!pipeline) return false;
+
+  std::vector<uint32_t> initial(expected.size(), guard);
+  id<MTLBuffer> output = makeBuffer(c, initial.data(), initial.size() * sizeof(uint32_t));
+  id<MTLBuffer> source = input.empty() ? nil : makeBuffer(c, input.data(), input.size() * sizeof(uint32_t));
+  if (!output || (!input.empty() && !source)) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:output offset:0 atIndex:3];
+  if (source) [encoder setBuffer:source offset:0 atIndex:5];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(output.contents);
+  for (unsigned i = 0; i < expected.size(); ++i)
+    check(actual[i] == expected[i], test, "buffer word and padding", i, actual[i], expected[i]);
+  return true;
+}
+
+bool testBufferAggregate(const Context& c, const char* path) {
+  constexpr uint32_t guard = 0x5a5a5a5a;
+  std::vector<uint32_t> expected(4 * 2 * 20, guard);
+  for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned record = 0; record < 2; ++record) {
+      auto* cell = expected.data() + 40 * i + 20 * record;
+      for (unsigned row = 0; row < 3; ++row) {
+        cell[4 * row] = bits(float(i + row));
+        cell[4 * row + 1] = bits(float(i + row + 6));
+      }
+      cell[12] = i;
+      cell[16] = i + 7;
+    }
+  }
+  return runBufferLayout(c, path, "aggregate buffer layout", expected, guard);
+}
+
+bool testScalarBufferLayout(const Context& c, const char* path) {
+  constexpr uint32_t guard = 0xa5a5a5a5;
+  constexpr unsigned sourceStride = 23, outputStride = 21;
+  std::vector<uint32_t> input(4 * sourceStride);
+  std::vector<uint32_t> expected(4 * outputStride, guard);
+  for (unsigned i = 0; i < input.size(); ++i) input[i] = bits(float(i) - 40.f);
+  for (unsigned i = 0; i < 4; ++i)
+    input[sourceStride * i + 7] = ((100u + i) << 24) | ((17u + i) << 16) | 0xff00;
+  for (unsigned i = 0; i < 4; ++i) {
+    const unsigned sourceCell = i ^ 1u, column = i & 1u;
+    const uint32_t* src = input.data() + sourceStride * sourceCell;
+    uint32_t* dst = expected.data() + outputStride * i;
+    dst[7] = ((101u + sourceCell) << 24) | ((18u + sourceCell) << 16) | (guard & 0xff);
+    for (unsigned row = 0; row < 3; ++row) {
+      const uint32_t replacement = src[1 + 3 * column + row];
+      dst[1 + row] = replacement;
+      dst[4 + row] = src[14 + 2 * row + column];
+      for (unsigned col = 0; col < 2; ++col) {
+        dst[8 + 3 * col + row] = src[14 + 2 * row + col];
+        dst[14 + 2 * row + col] = col == column ? replacement : src[8 + 3 * col + row];
+      }
+    }
+  }
+  return runBufferLayout(c, path, "scalar buffer layout", expected, guard, input);
+}
+
 bool testPrivateFence(const Context& c, const char* path) {
   const char* test = "private fence";
   id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, {}, 4);
@@ -908,12 +979,12 @@ bool testPrivateFence(const Context& c, const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 33)
+  if (argc != 35)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
                            "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
                            "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
-                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv\n"),
+                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -936,25 +1007,27 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testComputeWords(c, argv[argc - 15], "replicated composites", 1, {14, 60, 22, 22}) && ran;
-    ran = testComputeWords(c, argv[argc - 14], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
-    ran = testHlslCounter(c, argv[argc - 13]) && ran;
-    ran = testComputeWords(c, argv[argc - 12], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 11], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 10], "integer subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 17], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 16], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
+    ran = testHlslCounter(c, argv[argc - 15]) && ran;
+    ran = testComputeWords(c, argv[argc - 14], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 13], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 12], "integer subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 9], "floating-point subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 11], "floating-point subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 8], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
-    ran = testSubgroupBuiltins(c, argv[argc - 7]) && ran;
-    ran = testPrivateFence(c, argv[argc - 6]) && ran;
-    ran = testComputeWords(c, argv[argc - 5], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
-    ran = testComputeWords(c, argv[argc - 4], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
+    ran = testComputeWords(c, argv[argc - 10], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
+    ran = testSubgroupBuiltins(c, argv[argc - 9]) && ran;
+    ran = testPrivateFence(c, argv[argc - 8]) && ran;
+    ran = testComputeWords(c, argv[argc - 7], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
+    ran = testComputeWords(c, argv[argc - 6], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
     const std::array<uint32_t, 4> floatModeResults{0x80000000u, 0xff800000u, 1, 0};
-    ran = testComputeWords(c, argv[argc - 3], "signed-zero and NaN preservation", 1, floatModeResults, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 2], "explicit floating-point defaults", 1, floatModeResults, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 1], "workgroup booleans and narrow integers", 1,
+    ran = testComputeWords(c, argv[argc - 5], "signed-zero and NaN preservation", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 4], "explicit floating-point defaults", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 3], "workgroup booleans and narrow integers", 1,
                            {621, 602, 714, 728}, {}, 4) && ran;
+    ran = testBufferAggregate(c, argv[argc - 2]) && ran;
+    ran = testScalarBufferLayout(c, argv[argc - 1]) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

@@ -146,8 +146,14 @@ struct Decorations {
   bool explicitMathMode = false;
   bool unsupportedFPRounding = false;
 };
+struct MatrixLayout {
+  uint32_t stride = 0;
+  bool rowMajor = false;
+};
+
 struct MemberDecorations {
   std::vector<uint32_t> offset, builtin;
+  std::vector<MatrixLayout> matrices;
   std::set<uint32_t> invariant;
   bool nonWritable = false;
 };
@@ -159,6 +165,8 @@ struct Pointer {
   Value* ptr = nullptr;       // Private: pointer to type's LLVM type; Buffer: i8 addrspace(N)* base
   Value* offset = nullptr;    // Buffer: i64 byte offset from ptr
   unsigned addrSpace = 0;     // Buffer
+  MatrixLayout matrix;
+  uint32_t vectorStride = 0;  // Zero means contiguous scalar lanes.
   uint32_t variable = kNone;  // the root OpVariable
   Value* boolVectorIndex = nullptr;  // When non-null, ptr points to the boolean vector containing this component.
   // FunctionConstant: the uint4 constant is member 0 of the block; component selects one element (-1: all four), by
@@ -220,9 +228,12 @@ class Translator {
 
   // ---- memory
   Value* bufferAddress(const Pointer& p, Type* elem);
-  Value* load(const Pointer& p);
-  Value* loadBuffer(uint32_t type, Value* base, unsigned addrSpace, Value* offset);
-  void store(const Pointer& p, Value* v);
+  Value* load(const Pointer& p, bool isVolatile = false);
+  std::pair<Pointer, uint32_t> bufferElementLayout(Pointer p);
+  Pointer bufferMember(Pointer p, uint32_t index);
+  Value* loadBuffer(Pointer p, bool isVolatile);
+  void storeBuffer(Pointer p, Value* value, bool isVolatile);
+  void store(const Pointer& p, Value* v, bool isVolatile = false);
   Pointer accessChain(const Pointer& base, const uint32_t* idx, unsigned n);
   Value* loadResource(const Pointer& p);
   Value* tlabSlot(uint32_t offset, Type* pointee);
@@ -544,6 +555,8 @@ void Translator::decode() {
             c != spv::CapabilityVulkanMemoryModel &&
             c != spv::CapabilitySignedZeroInfNanPreserve &&
             c != spv::CapabilityInt8 && c != spv::CapabilityInt16 &&
+            c != spv::CapabilityStorageBuffer8BitAccess && c != spv::CapabilityUniformAndStorageBuffer8BitAccess &&
+            c != spv::CapabilityStorageBuffer16BitAccess && c != spv::CapabilityUniformAndStorageBuffer16BitAccess &&
             c != spv::CapabilityGroupNonUniformBallot && c != spv::CapabilityGroupNonUniformArithmetic)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
@@ -693,9 +706,13 @@ void Translator::decode() {
         if (d.offset.size() <= member) {
           d.offset.resize(member + 1, kNone);
           d.builtin.resize(member + 1, kNone);
+          d.matrices.resize(member + 1);
         }
         switch (in.operand(2)) {
           case spv::DecorationOffset: d.offset[member] = in.operand(3); break;
+          case spv::DecorationMatrixStride: d.matrices[member].stride = in.operand(3); break;
+          case spv::DecorationRowMajor: d.matrices[member].rowMajor = true; break;
+          case spv::DecorationColMajor: d.matrices[member].rowMajor = false; break;
           case spv::DecorationBuiltIn: d.builtin[member] = in.operand(3); break;
           case spv::DecorationInvariant: d.invariant.insert(member); break;
           case spv::DecorationNonWritable: d.nonWritable = true; break;
@@ -961,12 +978,11 @@ void Translator::declareType(const Inst& in) {
     case spv::OpTypePointer:
       t.storage = in.operand(1);
       t.elem = in.operand(2);
-      if (type(t.elem).containsMatrix && t.storage != spv::StorageClassFunction &&
-          t.storage != spv::StorageClassPrivate && t.storage != spv::StorageClassWorkgroup)
-        fail("matrix type requires function, private, or workgroup storage");
-      if (type(t.elem).containsNarrowInteger && t.storage != spv::StorageClassFunction &&
-          t.storage != spv::StorageClassPrivate && t.storage != spv::StorageClassWorkgroup)
-        fail("narrow integers require function, private, or workgroup storage");
+      if ((type(t.elem).containsMatrix || type(t.elem).containsNarrowInteger) &&
+          t.storage != spv::StorageClassFunction && t.storage != spv::StorageClassPrivate &&
+          t.storage != spv::StorageClassWorkgroup && t.storage != spv::StorageClassUniform &&
+          t.storage != spv::StorageClassStorageBuffer)
+        fail("matrix and narrow integer types require local, workgroup, or buffer storage");
       break;
     case spv::OpTypeFunction: break;
     case spv::OpTypeImage:
@@ -2027,35 +2043,101 @@ Value* Translator::bufferAddress(const Pointer& p, Type* elem) {
   return b_->cast(BitCast, addr, m_.ptrTy(elem, p.addrSpace));
 }
 
-Value* Translator::loadBuffer(uint32_t typeId, Value* base, unsigned addrSpace, Value* offset) {
-  const SType& t = type(typeId);
-  Pointer p;
-  p.ptr = base;
-  p.offset = offset;
-  p.addrSpace = addrSpace;
+std::pair<Pointer, uint32_t> Translator::bufferElementLayout(Pointer p) {
+  const SType& aggregate = type(p.type);
+  uint32_t stride = decor_[p.type].stride;
+  if (aggregate.op == spv::OpTypeMatrix) {
+    if (!p.matrix.stride) fail("matrix without MatrixStride");
+    const auto scalarBytes = type(type(aggregate.elem).elem).count / 8;
+    stride = p.matrix.rowMajor ? scalarBytes : p.matrix.stride;
+    p.vectorStride = p.matrix.rowMajor ? p.matrix.stride : 0;
+  } else if (!stride) {
+    fail("array without ArrayStride");
+  }
+  p.type = aggregate.elem;
+  return {p, stride};
+}
+
+Pointer Translator::bufferMember(Pointer p, uint32_t index) {
+  const auto& layout = memberDecor_.at(p.type);
+  if (layout.offset.at(index) == kNone) fail("buffer member without Offset");
+  p.offset = addOffset(p.offset, m_.constInt(i64_, layout.offset[index]));
+  p.matrix = layout.matrices.at(index);
+  p.vectorStride = 0;
+  p.type = type(p.type).members.at(index);
+  return p;
+}
+
+Value* Translator::loadBuffer(Pointer p, bool isVolatile) {
+  const SType& t = type(p.type);
   switch (t.op) {
-    case spv::OpTypeBool: fail("bool in a buffer");
-    case spv::OpTypeInt: case spv::OpTypeFloat: case spv::OpTypeVector:
-      return b_->load(t.llvm, bufferAddress(p, t.llvm), 4);
-    case spv::OpTypeArray: {
-      Value* agg = m_.constUndef(llvmType(typeId));
+    case spv::OpTypeInt: case spv::OpTypeFloat:
+      return b_->load(t.llvm, bufferAddress(p, t.llvm), t.count / 8, "", isVolatile);
+    case spv::OpTypeVector: {
+      const auto scalarBytes = type(t.elem).count / 8;
+      if (!p.vectorStride || p.vectorStride == scalarBytes)
+        return b_->load(t.llvm, bufferAddress(p, t.llvm), scalarBytes, "", isVolatile);
+      Value* vector = m_.constUndef(t.llvm);
+      Pointer lane = p;
+      lane.type = t.elem;
       for (uint32_t i = 0; i < t.count; ++i) {
-        Value* e = loadBuffer(t.elem, base, addrSpace,
-                              addOffset(offset, m_.constInt(i64_, int64_t(i) * decor_[typeId].stride)));
-        agg = b_->insertValue(agg, e, {i});
+        lane.offset = addOffset(p.offset, m_.constInt(i64_, int64_t(i) * p.vectorStride));
+        vector = b_->insertElement(vector, loadBuffer(lane, isVolatile), cint(i));
+      }
+      return vector;
+    }
+    case spv::OpTypeArray: case spv::OpTypeMatrix: {
+      auto [element, stride] = bufferElementLayout(p);
+      Value* agg = m_.constUndef(llvmType(p.type));
+      for (uint32_t i = 0; i < t.count; ++i) {
+        element.offset = addOffset(p.offset, m_.constInt(i64_, int64_t(i) * stride));
+        agg = b_->insertValue(agg, loadBuffer(element, isVolatile), {i});
       }
       return agg;
     }
     case spv::OpTypeStruct: {
-      Value* agg = m_.constUndef(llvmType(typeId));
-      const MemberDecorations& md = memberDecor_[typeId];
-      for (uint32_t i = 0; i < t.members.size(); ++i) {
-        Value* e = loadBuffer(t.members[i], base, addrSpace, addOffset(offset, m_.constInt(i64_, md.offset.at(i))));
-        agg = b_->insertValue(agg, e, {i});
-      }
+      Value* agg = m_.constUndef(llvmType(p.type));
+      for (uint32_t i = 0; i < t.members.size(); ++i)
+        agg = b_->insertValue(agg, loadBuffer(bufferMember(p, i), isVolatile), {i});
       return agg;
     }
     default: fail("buffer load of type op " + std::to_string(t.op));
+  }
+}
+
+void Translator::storeBuffer(Pointer p, Value* value, bool isVolatile) {
+  const SType& t = type(p.type);
+  switch (t.op) {
+    case spv::OpTypeInt: case spv::OpTypeFloat:
+      b_->store(value, bufferAddress(p, t.llvm), t.count / 8, isVolatile);
+      return;
+    case spv::OpTypeVector: {
+      const auto scalarBytes = type(t.elem).count / 8;
+      if (!p.vectorStride || p.vectorStride == scalarBytes) {
+        b_->store(value, bufferAddress(p, t.llvm), scalarBytes, isVolatile);
+        return;
+      }
+      Pointer lane = p;
+      lane.type = t.elem;
+      for (uint32_t i = 0; i < t.count; ++i) {
+        lane.offset = addOffset(p.offset, m_.constInt(i64_, int64_t(i) * p.vectorStride));
+        storeBuffer(lane, b_->extractElement(value, cint(i)), isVolatile);
+      }
+      return;
+    }
+    case spv::OpTypeArray: case spv::OpTypeMatrix: {
+      auto [element, stride] = bufferElementLayout(p);
+      for (uint32_t i = 0; i < t.count; ++i) {
+        element.offset = addOffset(p.offset, m_.constInt(i64_, int64_t(i) * stride));
+        storeBuffer(element, b_->extractValue(value, {i}), isVolatile);
+      }
+      return;
+    }
+    case spv::OpTypeStruct:
+      for (uint32_t i = 0; i < t.members.size(); ++i)
+        storeBuffer(bufferMember(p, i), b_->extractValue(value, {i}), isVolatile);
+      return;
+    default: fail("buffer store of type op " + std::to_string(t.op));
   }
 }
 
@@ -2124,7 +2206,8 @@ Value* Translator::convertWorkgroupValue(Value* value, Type* target) {
   return converted;
 }
 
-Value* Translator::load(const Pointer& p) {
+Value* Translator::load(const Pointer& p, bool isVolatile) {
+  if (isVolatile && p.kind != Pointer::Buffer) fail("volatile load requires a buffer pointer");
   switch (p.kind) {
     case Pointer::Private: {
       Type* t = llvmType(p.type);
@@ -2133,7 +2216,7 @@ Value* Translator::load(const Pointer& p) {
       if (p.boolVectorIndex) value = b_->extractElement(value, p.boolVectorIndex);
       return convertWorkgroupValue(value, t);
     }
-    case Pointer::Buffer: return loadBuffer(p.type, p.ptr, p.addrSpace, p.offset);
+    case Pointer::Buffer: return loadBuffer(p, isVolatile);
     case Pointer::Resource: return loadResource(p);
     case Pointer::Attachment: return main_->args[attachmentArgs_.at(p.variable)];
     case Pointer::FunctionConstant: {
@@ -2147,7 +2230,8 @@ Value* Translator::load(const Pointer& p) {
   }
 }
 
-void Translator::store(const Pointer& p, Value* v) {
+void Translator::store(const Pointer& p, Value* v, bool isVolatile) {
+  if (isVolatile && p.kind != Pointer::Buffer) fail("volatile store requires a buffer pointer");
   switch (p.kind) {
     case Pointer::Private:
       if (p.addrSpace == 3) v = convertWorkgroupValue(v, p.ptr->type->elem);
@@ -2158,12 +2242,7 @@ void Translator::store(const Pointer& p, Value* v) {
       }
       b_->store(v, p.ptr, localAlignment(v->type));
       return;
-    case Pointer::Buffer: {
-      const SType& t = type(p.type);
-      if (t.op != spv::OpTypeInt && t.op != spv::OpTypeFloat && t.op != spv::OpTypeVector) fail("aggregate store");
-      b_->store(v, bufferAddress(p, t.llvm), 4);
-      return;
-    }
+    case Pointer::Buffer: storeBuffer(p, v, isVolatile); return;
     default: fail("store through this pointer");
   }
 }
@@ -2198,13 +2277,24 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
       const SType& st = type(t);
       if (st.op == spv::OpTypeStruct) {
         uint32_t m = constU32(idx[k]);
-        off = addOffset(off, m_.constInt(i64_, memberDecor_[t].offset.at(m)));
+        const auto& md = memberDecor_.at(t);
+        if (md.offset.at(m) == kNone) fail("buffer member without Offset");
+        off = addOffset(off, m_.constInt(i64_, md.offset[m]));
+        r.matrix = md.matrices.at(m);
+        r.vectorStride = 0;
         t = st.members.at(m);
         continue;
       }
       uint32_t stride;
       if (st.op == spv::OpTypeArray || st.op == spv::OpTypeRuntimeArray) stride = decor_[t].stride;
-      else if (st.op == spv::OpTypeVector) stride = 4;
+      else if (st.op == spv::OpTypeVector)
+        stride = r.vectorStride ? r.vectorStride : type(st.elem).count / 8;
+      else if (st.op == spv::OpTypeMatrix) {
+        if (!r.matrix.stride) fail("matrix without MatrixStride");
+        const auto scalarBytes = type(type(st.elem).elem).count / 8;
+        stride = r.matrix.rowMajor ? scalarBytes : r.matrix.stride;
+        r.vectorStride = r.matrix.rowMajor ? r.matrix.stride : 0;
+      }
       else fail("access chain into type op " + std::to_string(st.op));
       if (!stride) fail("array without ArrayStride");
       if (isConstant(idx[k])) {
@@ -2500,14 +2590,20 @@ void Translator::translate(const Inst& in) {
     case spv::OpExpectKHR: set(op(2)); break;
 
     // ---- memory
-    case spv::OpLoad:
-      set(load(ptrs_[in.operand(2)]));
+    case spv::OpLoad: {
+      const bool isVolatile = in.wc > 4 && (in.operand(3) & spv::MemoryAccessVolatileMask);
+      set(load(ptrs_[in.operand(2)], isVolatile));
       if (ptrs_[in.operand(2)].kind == Pointer::Resource || ptrs_[in.operand(2)].kind == Pointer::Attachment)
         loadedImageType_[res()] = ptrs_[in.operand(2)].type;
       if (ptrs_[in.operand(2)].variable != kNone &&
           decor_[ptrs_[in.operand(2)].variable].builtin == spv::BuiltInSampleId) sampleIdLoads_.insert(res());
       break;
-    case spv::OpStore: store(ptrs_[in.operand(0)], op(1)); break;
+    }
+    case spv::OpStore: {
+      const bool isVolatile = in.wc > 3 && (in.operand(2) & spv::MemoryAccessVolatileMask);
+      store(ptrs_[in.operand(0)], op(1), isVolatile);
+      break;
+    }
     case spv::OpCopyMemory: {
       if (in.wc > 5 || (in.wc > 3 && in.operand(2) != spv::MemoryAccessMaskNone) ||
           (in.wc == 5 && in.operand(3) != spv::MemoryAccessMaskNone))

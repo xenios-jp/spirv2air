@@ -168,6 +168,8 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(vulkan_local_fence compute/vulkan_local_fence.comp.spvasm vulkan1.3)
   assemble(workgroup_fence compute/workgroup_fence.comp.spvasm vulkan1.3)
   assemble(workgroup_types compute/workgroup_types.comp.spvasm vulkan1.3)
+  assemble(offline_scalar_layout offline/scalar_layout.comp.spvasm vulkan1.3)
+  assemble(offline_aggregate offline/aggregate.comp.spvasm vulkan1.3)
   assemble(entry_fence compute/entry_fence.comp.spvasm vulkan1.3)
   assemble(float_preserve compute/float_preserve.comp.spvasm vulkan1.3)
   assemble(compute_float_default compute/float_math_default.comp.spvasm vulkan1.3)
@@ -200,7 +202,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
-                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${shared_fence_reject_SPV} ${vulkan_local_fence_SPV}
+                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV} ${vulkan_local_fence_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
                                    ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
                                    ${vertex_outputs_SPV} ${per_vertex_point_size_SPV}
@@ -346,6 +348,11 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_workgroup_types COMMAND spirv2air_cli ${workgroup_types_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/workgroup-types.metallib --buffer 0:0:0)
     set_tests_properties(cpu_workgroup_types PROPERTIES LABELS CPU)
+    add_test(NAME cpu_buffer_aggregate COMMAND spirv2air_cli ${offline_aggregate_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/buffer-aggregate.metallib --buffer 0:6:3)
+    add_test(NAME cpu_buffer_scalar_layout COMMAND spirv2air_cli ${offline_scalar_layout_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/buffer-scalar-layout.metallib --buffer 0:2:5 --buffer 0:6:3)
+    set_tests_properties(cpu_buffer_aggregate cpu_buffer_scalar_layout PROPERTIES LABELS CPU)
     add_test(NAME cpu_workgroup_fence COMMAND spirv2air_cli ${workgroup_fence_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/workgroup-fence.metallib --buffer 0:0:0)
     add_test(NAME cpu_reject_shared_fence COMMAND ${CMAKE_COMMAND}
@@ -412,6 +419,21 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     execute_process(COMMAND xcrun -sdk iphoneos --find metal-objdump OUTPUT_VARIABLE s2a_objdump
       OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE s2a_objdump_result)
     if(s2a_validate_result EQUAL 0 AND s2a_objdump_result EQUAL 0)
+      add_test(NAME apple_tools_volatile_aggregate COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_aggregate_SPV}
+        "-DARGS=--buffer;0:6:3"
+        "-DEXPECT=store volatile float.*store volatile i32.*store volatile float.*load volatile float.*load volatile i32"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-volatile-aggregate
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      add_test(NAME apple_tools_volatile_strided COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_scalar_layout_SPV}
+        "-DARGS=--buffer;0:2:5;--buffer;0:6:3"
+        "-DEXPECT=load volatile float.*store volatile float"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-volatile-strided
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_volatile_aggregate apple_tools_volatile_strided PROPERTIES LABELS CPU)
       foreach(size_fixture IN ITEMS workgroup_size_literals local_size_id)
         if(size_fixture STREQUAL "workgroup_size_literals")
           set(expected_size 24)
@@ -524,7 +546,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
              ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
-             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV})
+             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
       ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}
