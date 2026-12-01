@@ -63,16 +63,15 @@ OpDecorate %output Binding 6
 %second = OpIAdd %uint %first %one
 %dest = OpAccessChain %cell_ptr %output %zero %first
 %duplicate = OpAccessChain %cell_ptr %output %zero %second
-OpStore %dest %record Volatile
-OpStore %dest %record Volatile
-%unused = OpLoad %cell %dest Volatile
+OpStore %dest %record Volatile|Aligned 4
+OpStore %dest %record Volatile|Nontemporal
+%unused = OpLoad %cell %dest Volatile|Aligned|Nontemporal 4
 %x6 = OpFAdd %float %x %f6
 %x7 = OpFAdd %float %x %f7
 %x8 = OpFAdd %float %x %f8
 %updated = OpCompositeConstruct %float3 %x6 %x7 %x8
 %column = OpAccessChain %column_ptr %output %zero %first %zero %one
 OpStore %column %updated
-%loaded = OpLoad %cell %dest
-OpStore %duplicate %loaded
+OpCopyMemory %duplicate %dest None None
 OpReturn
 OpFunctionEnd

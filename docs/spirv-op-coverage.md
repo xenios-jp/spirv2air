@@ -21,7 +21,8 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Compiler hints | `OpAssumeTrueKHR`, `OpExpectKHR` | The assumption is ignored and the expected-value hint returns the original input. |
 | Floating-point execution modes | `SignedZeroInfNanPreserve`, `FPFastMathDefault` | Accepts binary16 and binary32 modes and keeps arithmetic strict without optional contraction. |
 | Selection/copy | Vector/scalar `OpSelect`, `OpCopyObject`; `OpCopyLogical` | Supported |
-| Function-local memory copy | `OpCopyMemory` | Copies between function-local objects of the same type. Memory operand masks must be omitted or `None`. |
+| Memory access operands | `OpLoad`, `OpStore`, `OpCopyMemory` | Accepts `None`, `Aligned`, and `Nontemporal`. Keeps existing type and layout alignment and preserves `Volatile` on buffer accesses. Rejects unsupported memory operands, including availability and visibility. |
+| Typed memory copy | `OpCopyMemory` | Copies matching fixed-size values through function-local or buffer pointers, reading the full value before storing. |
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
 | Float GLSL | `FSign`, `Exp`, `Log`, `Pow` | Supported |

@@ -169,6 +169,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(workgroup_fence compute/workgroup_fence.comp.spvasm vulkan1.3)
   assemble(workgroup_types compute/workgroup_types.comp.spvasm vulkan1.3)
   assemble(offline_scalar_layout offline/scalar_layout.comp.spvasm vulkan1.3)
+  assemble(buffer_copy offline/buffer_copy.comp.spvasm vulkan1.3)
   assemble(offline_aggregate offline/aggregate.comp.spvasm vulkan1.3)
   assemble(offline_storage_buffer_array offline/storage_buffer_array.comp.spvasm vulkan1.3)
   assemble(offline_descriptor_alias offline/descriptor_alias.comp.spvasm vulkan1.3)
@@ -207,7 +208,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
-                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
+                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${buffer_copy_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
                                    ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${array_length_full_slots_SPV} ${vulkan_local_fence_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
                                    ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
@@ -359,6 +360,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_buffer_scalar_layout COMMAND spirv2air_cli ${offline_scalar_layout_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/buffer-scalar-layout.metallib --buffer 0:2:5 --buffer 0:6:3)
     set_tests_properties(cpu_buffer_aggregate cpu_buffer_scalar_layout PROPERTIES LABELS CPU)
+    add_test(NAME cpu_buffer_copy COMMAND spirv2air_cli ${buffer_copy_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/buffer-copy.metallib --buffer 0:2:4)
+    set_tests_properties(cpu_buffer_copy PROPERTIES LABELS CPU)
     add_test(NAME cpu_storage_buffer_array COMMAND spirv2air_cli ${offline_storage_buffer_array_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/storage-buffer-array.metallib --buffer 1:2:4)
     add_test(NAME cpu_uniform_buffer_array COMMAND spirv2air_cli ${offline_uniform_buffer_array_SPV}
@@ -472,6 +476,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-volatile-strided
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
       set_tests_properties(apple_tools_volatile_aggregate apple_tools_volatile_strided PROPERTIES LABELS CPU)
+      add_test(NAME apple_tools_buffer_copy COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${buffer_copy_SPV}
+        "-DARGS=--buffer;0:2:4" "-DEXPECT=store volatile i32.*load volatile i32"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-buffer-copy
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_buffer_copy PROPERTIES LABELS CPU)
       add_test(NAME apple_tools_array_length COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_array_length_SPV}
         "-DARGS=--buffer;0:1:2;--buffer;0:3:4"
@@ -608,7 +619,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
              ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
-             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV})
+             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${buffer_copy_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
       ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}

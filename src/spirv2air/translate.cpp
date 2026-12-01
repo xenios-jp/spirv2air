@@ -120,6 +120,36 @@ struct Inst {
   uint32_t operand(unsigned i) const { return w[1 + i]; }
 };
 
+uint32_t readMemoryAccessMask(const Inst& in, unsigned& word, const char* opcode) {
+  constexpr uint32_t supported = uint32_t(spv::MemoryAccessVolatileMask) |
+      spv::MemoryAccessAlignedMask | spv::MemoryAccessNontemporalMask;
+  if (word >= in.wc) return 0;
+  const uint32_t mask = in.w[word++];
+  if (mask & ~supported) fail(std::string("unsupported ") + opcode + " memory operands");
+  if (mask & spv::MemoryAccessAlignedMask) {
+    if (word >= in.wc) fail(std::string("missing ") + opcode + " alignment");
+    const uint32_t alignment = in.w[word++];
+    if (!alignment || (alignment & (alignment - 1))) fail(std::string("invalid ") + opcode + " alignment");
+  }
+  return mask;
+}
+
+bool hasVolatileAccess(const Inst& in, unsigned word, const char* opcode) {
+  const uint32_t mask = readMemoryAccessMask(in, word, opcode);
+  if (word != in.wc) fail(std::string("unsupported ") + opcode + " memory operands");
+  return (mask & spv::MemoryAccessVolatileMask) != 0;
+}
+
+std::pair<uint32_t, uint32_t> copyMemoryMasks(const Inst& in, uint32_t version) {
+  unsigned word = 3;
+  const uint32_t target = readMemoryAccessMask(in, word, "OpCopyMemory");
+  if (word == in.wc) return {target, target};
+  if (version < 0x00010400u) fail("two OpCopyMemory masks require SPIR-V 1.4");
+  const uint32_t source = readMemoryAccessMask(in, word, "OpCopyMemory");
+  if (word != in.wc) fail("unsupported OpCopyMemory memory operands");
+  return {target, source};
+}
+
 // A SPIR-V type, with what the lowering needs precomputed.
 struct SType {
   uint16_t op = 0;
@@ -888,6 +918,10 @@ void Translator::checkEntryFence(size_t index, const std::vector<uint32_t>& root
     if (isAtomicOp(in.op)) return;
     if ((in.op == spv::OpLoad && in.wc > 4 && (in.operand(3) & spv::MemoryAccessVolatileMask)) ||
         (in.op == spv::OpStore && in.wc > 3 && (in.operand(2) & spv::MemoryAccessVolatileMask))) return;
+    if (in.op == spv::OpCopyMemory && in.wc > 3) {
+      const auto [target, source] = copyMemoryMasks(in, words_[1]);
+      if ((target | source) & spv::MemoryAccessVolatileMask) return;
+    }
     if (in.op == spv::OpDecorate || in.op == spv::OpMemberDecorate) {
       const auto decoration = in.operand(in.op == spv::OpDecorate ? 1 : 2);
       if (decoration == spv::DecorationCoherent || decoration == spv::DecorationVolatile) return;
@@ -2697,7 +2731,7 @@ void Translator::translate(const Inst& in) {
 
     // ---- memory
     case spv::OpLoad: {
-      const bool isVolatile = in.wc > 4 && (in.operand(3) & spv::MemoryAccessVolatileMask);
+      const bool isVolatile = hasVolatileAccess(in, 4, "OpLoad");
       set(load(ptrs_[in.operand(2)], isVolatile));
       if (ptrs_[in.operand(2)].kind == Pointer::Resource || ptrs_[in.operand(2)].kind == Pointer::Attachment)
         loadedImageType_[res()] = ptrs_[in.operand(2)].type;
@@ -2706,7 +2740,7 @@ void Translator::translate(const Inst& in) {
       break;
     }
     case spv::OpStore: {
-      const bool isVolatile = in.wc > 3 && (in.operand(2) & spv::MemoryAccessVolatileMask);
+      const bool isVolatile = hasVolatileAccess(in, 3, "OpStore");
       store(ptrs_[in.operand(0)], op(1), isVolatile);
       break;
     }
@@ -2715,18 +2749,21 @@ void Translator::translate(const Inst& in) {
       set(arrayLength(ptrs_[in.operand(2)], in.operand(3)));
       break;
     case spv::OpCopyMemory: {
-      if (in.wc > 5 || (in.wc > 3 && in.operand(2) != spv::MemoryAccessMaskNone) ||
-          (in.wc == 5 && in.operand(3) != spv::MemoryAccessMaskNone))
-        fail("unsupported OpCopyMemory memory operands");
+      const auto [targetMask, sourceMask] = copyMemoryMasks(in, words_[1]);
       const Pointer& target = ptrs_[in.operand(0)];
       const Pointer& source = ptrs_[in.operand(1)];
-      if (target.kind != Pointer::Private || source.kind != Pointer::Private ||
-          target.variable == kNone || source.variable == kNone ||
-          type(varType_[target.variable]).storage != spv::StorageClassFunction ||
-          type(varType_[source.variable]).storage != spv::StorageClassFunction ||
-          target.type != source.type || target.addrSpace != 0)
-        fail("OpCopyMemory requires matching function-local pointers");
-      store(target, load(source));
+      const auto functionLocal = [&](const Pointer& p) {
+        return p.kind == Pointer::Private && p.variable != kNone &&
+               type(varType_[p.variable]).storage == spv::StorageClassFunction;
+      };
+      const bool writableTarget = (functionLocal(target) && target.addrSpace == 0) ||
+                                  (target.kind == Pointer::Buffer && target.addrSpace == 1);
+      if (!writableTarget || (!functionLocal(source) && source.kind != Pointer::Buffer) ||
+          target.type != source.type || !type(target.type).llvm)
+        fail("OpCopyMemory requires matching fixed-size function-local or buffer data");
+      // Read the complete value before writing, including when the two views overlap.
+      Value* value = load(source, (sourceMask & spv::MemoryAccessVolatileMask) != 0);
+      store(target, value, (targetMask & spv::MemoryAccessVolatileMask) != 0);
       break;
     }
     case spv::OpAccessChain:

@@ -74,7 +74,7 @@ OpDecorate %output Binding 6
 %out0 = OpAccessChain %output_vec %output %zero %index %one %zero
 %out1 = OpAccessChain %output_vec %output %zero %index %one %one
 OpStore %out0 %packed
-OpStore %out1 %gathered
+OpStore %out1 %gathered Aligned|Nontemporal 4
 %columns_in = OpAccessChain %input_matrix %source %zero %cell_index %three
 %rows_in = OpAccessChain %input_matrix %source %zero %cell_index %four
 %columns = OpLoad %matrix %columns_in
@@ -84,8 +84,8 @@ OpStore %out1 %gathered
 OpStore %columns_out %rows
 OpStore %rows_out %columns
 %replace = OpAccessChain %output_vec %output %zero %index %four %column_index
-%replacement = OpLoad %float3 %out0
-OpStore %replace %replacement Volatile
+OpCopyMemory %replace %out0 Volatile None
+OpCopyMemory %out0 %replace None Volatile
 %bytes_in = OpAccessChain %input_bytes %source %zero %cell_index %two
 %bytes = OpLoad %byte3 %bytes_in
 %added_bytes = OpIAdd %byte3 %bytes %increments
