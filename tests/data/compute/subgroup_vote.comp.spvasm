@@ -1,0 +1,71 @@
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformVote
+               OpCapability SubgroupVoteKHR
+               OpExtension "SPV_KHR_subgroup_vote"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %group %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %group BuiltIn WorkgroupId
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %uint3 = OpTypeVector %uint 3
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+        %four = OpConstant %uint 4
+       %eight = OpConstant %uint 8
+     %sixteen = OpConstant %uint 16
+       %scope = OpConstant %uint 3
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %localTy = OpTypePointer Input %uint
+     %groupTy = OpTypePointer Input %uint3
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %localTy Input
+       %group = OpVariable %groupTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+         %gid = OpLoad %uint3 %group
+       %index = OpCompositeExtract %uint %gid 0
+      %leader = OpIEqual %bool %lane %zero
+     %oneGroup = OpIEqual %bool %index %one
+      %notTwo = OpINotEqual %bool %index %two
+   %mixedOrAll = OpLogicalOr %bool %leader %oneGroup
+        %pred = OpLogicalAnd %bool %mixedOrAll %notTwo
+         %any = OpGroupNonUniformAny %bool %scope %pred
+         %all = OpGroupNonUniformAll %bool %scope %pred
+   %legacyAny = OpSubgroupAnyKHR %bool %pred
+   %legacyAll = OpSubgroupAllKHR %bool %pred
+           %eq = OpSubgroupAllEqualKHR %bool %pred
+          %b0 = OpSelect %uint %any %one %zero
+          %b1 = OpSelect %uint %all %two %zero
+          %b2 = OpSelect %uint %legacyAny %four %zero
+          %b3 = OpSelect %uint %legacyAll %eight %zero
+          %b4 = OpSelect %uint %eq %sixteen %zero
+          %m0 = OpBitwiseOr %uint %b0 %b1
+          %m1 = OpBitwiseOr %uint %b2 %b3
+          %m2 = OpBitwiseOr %uint %m0 %m1
+          %m3 = OpBitwiseOr %uint %m2 %b4
+               OpSelectionMerge %end None
+               OpBranchConditional %leader %write %end
+       %write = OpLabel
+         %ptr = OpAccessChain %wordTy %output %zero %index
+               OpStore %ptr %m3
+               OpBranch %end
+         %end = OpLabel
+               OpReturn
+               OpFunctionEnd

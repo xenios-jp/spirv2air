@@ -496,7 +496,7 @@ void Translator::decode() {
             c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
             c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
-            c != spv::CapabilityDeviceGroup)
+            c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -2474,11 +2474,25 @@ void Translator::translate(const Inst& in) {
         return derivative(s[0], x, fine, coarse);
       }));
       break;
-    case spv::OpGroupNonUniformAny:  // a vote over the SIMD-group, as MSL's simd_any
-      if (constU32(in.operand(2)) != spv::ScopeSubgroup) fail("group operation scope");
-      if (op(3)->type != i1_) fail("group vote predicate");
-      set(intrinsic("air.simd_any", i1_, {op(3)}, AttrClass::Derivative));
+    case spv::OpSubgroupAnyKHR: case spv::OpSubgroupAllKHR: case spv::OpSubgroupAllEqualKHR:
+    case spv::OpGroupNonUniformAny: case spv::OpGroupNonUniformAll: {
+      const bool legacy = in.op == spv::OpSubgroupAnyKHR || in.op == spv::OpSubgroupAllKHR ||
+                          in.op == spv::OpSubgroupAllEqualKHR;
+      if (!legacy && constU32(in.operand(2)) != spv::ScopeSubgroup) fail("group operation scope");
+      Value* predicate = op(legacy ? 2 : 3);
+      if (predicate->type != i1_) fail("group vote predicate");
+      auto vote = [&](const char* name) {
+        return intrinsic(name, i1_, {predicate}, AttrClass::Derivative);
+      };
+      if (in.op == spv::OpSubgroupAllEqualKHR) {
+        Value* none = b_->binop(Xor, vote("air.simd_any"), m_.constInt(i1_, 1));
+        set(b_->binop(Or, vote("air.simd_all"), none));
+      } else {
+        set(vote(in.op == spv::OpGroupNonUniformAll || in.op == spv::OpSubgroupAllKHR
+                     ? "air.simd_all" : "air.simd_any"));
+      }
       break;
+    }
 
     case spv::OpUCountLeadingZerosINTEL: case spv::OpUCountTrailingZerosINTEL:
     case spv::OpAbsISubINTEL: case spv::OpAbsUSubINTEL:
