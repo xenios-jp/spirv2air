@@ -2413,6 +2413,11 @@ void Translator::translate(const Inst& in) {
     case spv::OpSelect: set(b_->select(op(2), op(3), op(4))); break;
 
     // ---- derivatives
+    case spv::OpFwidth: {
+      std::string name = "air.fwidth." + numericTypeName(rt());
+      set(intrinsic(name, rt(), {op(2)}, AttrClass::Derivative));
+      break;
+    }
     case spv::OpDPdx: case spv::OpDPdxCoarse: case spv::OpDPdxFine:
     case spv::OpDPdy: case spv::OpDPdyCoarse: case spv::OpDPdyFine: {
       bool x = in.op == spv::OpDPdx || in.op == spv::OpDPdxCoarse || in.op == spv::OpDPdxFine;

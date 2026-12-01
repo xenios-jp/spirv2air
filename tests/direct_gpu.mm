@@ -43,7 +43,7 @@ static id<MTLLibrary> compileSpirv(id<MTLDevice> device, const char* path, const
 
 int main(int argc, char** argv) {
   @autoreleasepool {
-    if (argc != 5) return 2;
+    if (argc != 6) return 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return 77;
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -335,7 +335,55 @@ int main(int argc, char** argv) {
         return std::fprintf(stderr, "atomic exchange: stored %u and returned %u\n", result[0], result[1]), 1;
     }
 
-    std::printf("PASS: image_write + direct_stencil + direct_half + fragment_atomic_exchange\n");
+    // 用横纵斜率不同的输入验证标量和向量各分量的导数宽度。
+    {
+      spirv2air::Options opts;
+      opts.directBindings = true;
+      id<MTLLibrary> lib = compileSpirv(device, argv[5], opts);
+      if (!lib) return 1;
+
+      MTLRenderPipelineDescriptor* pdesc = [MTLRenderPipelineDescriptor new];
+      pdesc.vertexFunction = vs_fn;
+      pdesc.fragmentFunction = [lib newFunctionWithName:@"main"];
+      pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+      id<MTLRenderPipelineState> pipe = [device newRenderPipelineStateWithDescriptor:pdesc error:&error];
+      if (!pipe) return std::fprintf(stderr, "fwidth pipe: %s\n", error.description.UTF8String), 1;
+
+      constexpr unsigned size = 4;
+      MTLTextureDescriptor* rtDesc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                                                             width:size height:size mipmapped:NO];
+      rtDesc.usage = MTLTextureUsageRenderTarget;
+      rtDesc.storageMode = MTLStorageModeShared;
+      id<MTLTexture> rt = [device newTextureWithDescriptor:rtDesc];
+      if (!rt) return 1;
+
+      MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = rt;
+      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pipe];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      if (cb.error) return std::fprintf(stderr, "fwidth cb: %s\n", cb.error.description.UTF8String), 1;
+
+      constexpr float expected[] = {5.f, 2.f, 3.f, 2.f};
+      float pixels[size * size][4] = {};
+      [rt getBytes:pixels bytesPerRow:size * sizeof(pixels[0])
+          fromRegion:MTLRegionMake2D(0, 0, size, size) mipmapLevel:0];
+      for (unsigned p = 0; p < size * size; ++p) {
+        for (unsigned c = 0; c < 4; ++c) {
+          if (pixels[p][c] != expected[c])
+            return std::fprintf(stderr, "fwidth pixel %u channel %u: %g != %g\n", p, c, pixels[p][c], expected[c]), 1;
+        }
+      }
+    }
+
+    std::puts("PASS: image_write + direct_stencil + direct_half + fragment_atomic_exchange + fragment_fwidth");
     return 0;
   }
 }
