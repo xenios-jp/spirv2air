@@ -2466,6 +2466,7 @@ void Translator::translate(const Inst& in) {
     case spv::OpReturn: b_->br(exit_); break;
     case spv::OpUnreachable: b_->unreachable(); break;
     case spv::OpKill:
+    case spv::OpTerminateInvocation:
       intrinsic("air.discard_fragment", m_.voidTy(), {}, AttrClass::Discard);
       b_->br(exit_);
       break;

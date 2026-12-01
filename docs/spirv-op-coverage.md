@@ -18,6 +18,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
 | Float GLSL | `FSign`, `Fma`, `Exp`, `Log`, `Pow` | Supported; Fma always uses a fused intrinsic |
+| Fragment termination | `OpKill`, `OpTerminateInvocation` | Both end the invocation using Metal fragment discard. |
 | Normalized packing | Pack/Unpack Snorm/Unorm 4x8 and 2x16 | All eight, using AIR's pack/unpack intrinsics |
 | Half packing | `PackHalf2x16`, `UnpackHalf2x16` | Supported; IEEE binary16 conversion |
 | Decomposition | `Modf`, `ModfStruct`, `Frexp`, `FrexpStruct` | Supported, including signed zero and subnormal handling |

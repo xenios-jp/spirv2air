@@ -135,11 +135,12 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(fetchstate fc/fetchstate.frag.spvasm vulkan1.1)
   assemble(tilecull tilecull/tilecull.vert.spvasm vulkan1.1)
   assemble(offline_expect_assume offline/expect_assume.comp.spvasm vulkan1.3)
+  assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
   set(TEST_SPV ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${dispatch_SPV}
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
                ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV} ${strict_math_SPV} ${strict_fma_SPV})
-  add_custom_target(test_data ALL DEPENDS ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
+  add_custom_target(test_data ALL DEPENDS ${fragment_terminate_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
@@ -215,6 +216,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_expect_assume_translate COMMAND spirv2air_cli ${offline_expect_assume_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/expect-assume.metallib --buffer 0:0:0)
     set_tests_properties(cpu_expect_assume_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_fragment_terminate COMMAND spirv2air_cli ${fragment_terminate_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/fragment-terminate.metallib)
+    set_tests_properties(cpu_fragment_terminate PROPERTIES LABELS CPU)
     if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
       add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
