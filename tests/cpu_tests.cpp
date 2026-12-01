@@ -84,9 +84,21 @@ static void testGroupedHalfRounding(const char* path) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 30) return 2;
-  const int intNoFlatIndex = argc - 2;
-  testGroupedHalfRounding(argv[argc - 1]);
+  if (argc != 31) return 2;
+  const int intNoFlatIndex = argc - 3;
+  testGroupedHalfRounding(argv[argc - 2]);
+  {
+    const auto words = read(argv[argc - 1]);
+    spirv2air::Options options;
+    options.bindings = {{0, 0, 0, 0}};
+    const auto single = run(words, options);
+    options.deviceIndex = 0;
+    const auto explicitZero = run(words, options);
+    check(single.ok() && explicitZero.ok() && single.metallib == explicitZero.metallib, "default DeviceIndex is zero");
+    options.deviceIndex = 7;
+    const auto group = run(words, options);
+    check(single.ok() && group.ok() && single.metallib != group.metallib, "embed the selected DeviceIndex");
+  }
   std::vector<std::vector<uint32_t>> fixtures;
   for (int i = 1; i < intNoFlatIndex; ++i) {
     auto w = read(argv[i]); check(!w.empty(), "read fixture");

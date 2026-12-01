@@ -795,8 +795,7 @@ bool testAtomicExtra(const Context& c, const char* path) {
 }
 
 bool testComputeWords(const Context& c, const char* path, const char* test, unsigned groups,
-                      const std::array<uint32_t, 4>& expected) {
-  spirv2air::Options options;
+                      const std::array<uint32_t, 4>& expected, spirv2air::Options options = {}) {
   options.bindings = {{0, 0, 0, 0}};
   id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
   if (!pipeline) return false;
@@ -819,10 +818,10 @@ bool testComputeWords(const Context& c, const char* path, const char* test, unsi
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 19)
+  if (argc != 20)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv\n"),
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -845,7 +844,11 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testComputeWords(c, argv[argc - 1], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 2], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 1], "default device index", 4, {37, 38, 39, 40}) && ran;
+    spirv2air::Options deviceOptions;
+    deviceOptions.deviceIndex = 7;
+    ran = testComputeWords(c, argv[argc - 1], "device index seven", 4, {44, 45, 46, 47}, deviceOptions) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

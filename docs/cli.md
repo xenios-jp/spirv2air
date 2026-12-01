@@ -15,6 +15,7 @@ The first two arguments are an input SPIR-V file and an output metallib file. Th
 | `--push-constant INDEX` | Metal buffer index for a compute push-constant block |
 | `--function-constant-set SET` | Map that descriptor set's uint4 uniforms to Metal function constants ([binding contract](bindings.md#function-constants)) |
 | `--storage-buffer SET:BINDING:OFFSET` | Graphics storage buffer whose address is at that argument-buffer offset (repeatable) |
+| `--device-index INDEX` | Set the target device's index in its logical group. Defaults to zero. |
 | `--platform macos\|ios\|ios-simulator` | Target platform ([platforms](air.md#platforms)) |
 | `--min-os MAJOR[.MINOR]` | Minimum OS version of the target |
 | `--no-jump-thread` | Disable dispatch-loop jump threading |
@@ -30,6 +31,6 @@ Exit codes: 0 success, 1 translation rejected, 2 argument or I/O error.
 
 - Each manifest row is `<source-key> <stage> <variant> <SPIR-V path>`, with whitespace-separated fields.
 - Output files are named `<key>.<stage>.<variant>.metallib`, where `<key>` is the source key's basename up to its first dot. Output names must be unique.
-- Batch mode uses the default graphics options. Only `--function-constant-set`, `--storage-buffer` and `--half-packing-rounding` may follow `--manifest INPUT.txt OUTPUT_DIR`.
+- Batch mode uses the default graphics options. Only `--function-constant-set`, `--storage-buffer`, `--half-packing-rounding` and `--device-index` may follow `--manifest INPUT.txt OUTPUT_DIR`.
 - It reports translation totals and diagnostics, and returns 1 if any module fails.
 - The older form `spirv2air_cli INPUT.txt OUTPUT_DIR` is still accepted for `.txt` manifests.

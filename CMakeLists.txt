@@ -155,6 +155,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(local_copy_bool_vector compute/local_copy_bool_vector.comp.spvasm vulkan1.3)
   assemble(offline_expect_assume offline/expect_assume.comp.spvasm vulkan1.3)
   assemble(offline_intel_integer offline/intel_integer.comp.spvasm vulkan1.3)
+  assemble(offline_device_index offline/device_index.comp.spvasm vulkan1.3)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
   assemble(fragment_atomic_exchange frag/atomic_exchange.frag.spvasm vulkan1.3)
   assemble(fragment_fwidth frag/fwidth.frag.spvasm vulkan1.3)
@@ -169,12 +170,12 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
-                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV} ${offline_intel_integer_SPV})
+                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV} ${offline_intel_integer_SPV} ${offline_device_index_SPV})
   add_executable(cpu_tests tests/cpu_tests.cpp)
   target_include_directories(cpu_tests PRIVATE "${SPIRV2AIR_SPIRV_HEADERS_DIR}")
   target_link_libraries(cpu_tests PRIVATE spirv2air airkit)
   add_dependencies(cpu_tests test_data)
-  add_test(NAME cpu_tests COMMAND cpu_tests ${TEST_SPV} ${intnoflat_SPV} ${grouped_half_rounding_SPV})
+  add_test(NAME cpu_tests COMMAND cpu_tests ${TEST_SPV} ${intnoflat_SPV} ${grouped_half_rounding_SPV} ${offline_device_index_SPV})
   set_tests_properties(cpu_tests PROPERTIES LABELS CPU)
   add_executable(feedback_cpu tests/feedback_cpu.cpp)
   target_link_libraries(feedback_cpu PRIVATE spirv2air)
@@ -262,6 +263,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_replicated_composites COMMAND spirv2air_cli ${replicated_composites_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/replicated-composites.metallib --buffer 0:0:0)
     set_tests_properties(cpu_replicated_composites PROPERTIES LABELS CPU)
+    add_test(NAME cpu_device_index_cli COMMAND spirv2air_cli ${offline_device_index_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/device-index.metallib --buffer 0:0:0)
+    set_tests_properties(cpu_device_index_cli PROPERTIES LABELS CPU)
     if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
       add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
@@ -371,7 +375,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME fold_gpu COMMAND fold_gpu)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
-             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV})
+             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV})
     add_test(NAME strict_math_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${strict_math_SPV})

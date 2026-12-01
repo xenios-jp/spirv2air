@@ -132,6 +132,9 @@ struct Options {
   bool vertexIndexRelativeToBase = true;
   bool positionInfToNan = true;
   HalfPackingRounding halfPackingRounding = HalfPackingRounding::NearestEven;
+  // 逻辑设备组中的设备索引。默认 0，适用于单设备。
+  // 此值参与着色器缓存键。
+  uint32_t deviceIndex = 0;
 };
 
 Result translate(const uint32_t* words, size_t word_count, const Options& options = {});

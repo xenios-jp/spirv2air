@@ -495,7 +495,8 @@ void Translator::decode() {
             c != spv::CapabilityGroupNonUniformVote && c != spv::CapabilityStencilExportEXT &&
             c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
             c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
-            c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT)
+            c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
+            c != spv::CapabilityDeviceGroup)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -843,6 +844,7 @@ void Translator::buildSignature() {
     std::string what = "variable %" + std::to_string(var);
     switch (pt.storage) {
       case spv::StorageClassInput:
+        if (d.builtin == spv::BuiltInDeviceIndex) break;
         if (vertex && !tese() && d.builtin == spv::BuiltInVertexIndex) vertexIndex = var;
         else if (tese() && d.builtin == spv::BuiltInTessCoord) tessCoord_ = var;
         else if (tese() && d.builtin == spv::BuiltInPrimitiveId) primitiveId = var;
@@ -1240,6 +1242,7 @@ void Translator::buildComputeSignature() {
     std::string what = "variable %" + std::to_string(var);
     switch (pt.storage) {
       case spv::StorageClassInput: {
+        if (d.builtin == spv::BuiltInDeviceIndex) break;
         const char* air = nullptr;
         bool scalar = false;
         switch (d.builtin) {
@@ -1438,6 +1441,10 @@ void Translator::buildEntry() {
 
 // The value an input variable starts with.
 Value* Translator::inputValue(uint32_t var, Type* t) {
+  if (decor_[var].builtin == spv::BuiltInDeviceIndex) {
+    if (t != i32_) fail("invalid DeviceIndex input type");
+    return m_.constInt(i32_, options_.deviceIndex);
+  }
   Builder& b = *entryB_;
   if (var == controlPointInput_) {
     // Control point k of patch p is element p * N + k of the control-point buffer.
