@@ -1,0 +1,34 @@
+; FSign has only a binary32 lowering. Reject the half input before writing AIR.
+               OpCapability Shader
+               OpCapability Float16
+        %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+        %half = OpTypeFloat 16
+        %zero = OpConstant %uint 0
+       %block = OpTypeStruct %float
+    %inputTy = OpTypePointer Input %uint
+    %blockTy = OpTypePointer StorageBuffer %block
+     %wordTy = OpTypePointer StorageBuffer %float
+       %local = OpVariable %inputTy Input
+      %output = OpVariable %blockTy StorageBuffer
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+       %value = OpConvertUToF %half %lane
+        %sign = OpExtInst %half %glsl FSign %value
+        %wide = OpFConvert %float %sign
+         %dst = OpAccessChain %wordTy %output %zero
+               OpStore %dst %wide
+               OpReturn
+               OpFunctionEnd

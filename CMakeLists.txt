@@ -98,6 +98,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(ieee compute/ieee.spvasm vulkan1.1)
   assemble(half_constants compute/half_constants.comp.spvasm vulkan1.3)
   assemble(half_arithmetic compute/half_arithmetic.comp.spvasm vulkan1.3)
+  assemble(half_fsign_reject compute/half_fsign_reject.comp.spvasm vulkan1.3)
   assemble(replicated_composites compute/replicated_composites.comp.spvasm vulkan1.3)
   assemble(grouped_half_rounding frag/grouped_half_rounding.frag.spvasm vulkan1.3)
   assemble(pack compute/pack.spvasm vulkan1.1)
@@ -192,7 +193,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
                ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV} ${strict_math_SPV} ${strict_fma_SPV})
   add_custom_target(test_data ALL DEPENDS ${grouped_half_rounding_SPV} ${fragment_terminate_SPV}
-                                   ${fragment_atomic_exchange_SPV} ${fragment_fwidth_SPV} ${fragment_derivative_controls_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
+                                   ${fragment_atomic_exchange_SPV} ${fragment_fwidth_SPV} ${fragment_derivative_controls_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${half_arithmetic_SPV} ${half_fsign_reject_SPV} ${replicated_composites_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
@@ -355,6 +356,12 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_fragment_float_default COMMAND spirv2air_cli ${fragment_float_default_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/fragment-float-default.metallib)
     set_tests_properties(cpu_float_preserve cpu_compute_float_default cpu_fragment_float_default PROPERTIES LABELS CPU)
+    add_test(NAME cpu_reject_half_fsign COMMAND ${CMAKE_COMMAND}
+      -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${half_fsign_reject_SPV}
+      "-DARGS=--buffer;0:0:0" "-DREJECT_MESSAGE=non-32-bit FSign"
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-half-fsign
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+    set_tests_properties(cpu_reject_half_fsign PROPERTIES LABELS CPU)
     foreach(fixture IN ITEMS entry_fence_device_store entry_fence_atomic)
       add_test(NAME cpu_reject_${fixture} COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${${fixture}_SPV}

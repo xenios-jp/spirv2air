@@ -3173,6 +3173,7 @@ Value* Translator::extInst(const Inst& in) {
         return b_->select(b_->icmp(I_SLT, s[0], cint(0)), cint(-1), positive);
       });
     case GLSLstd450FSign:
+      if (scalarType(a(0)->type) != f32_) fail("non-32-bit FSign");
       return perComponent({a(0)}, [&](const ValueList& s) {
         Value* raw = b_->cast(BitCast, s[0], i32_);
         Value* magnitude = b_->binop(And, raw, cint(0x7FFFFFFF));
@@ -3269,9 +3270,11 @@ Value* Translator::extInst(const Inst& in) {
       return fast("pow", {a(0), a(1)});
     case GLSLstd450Modf:
     case GLSLstd450ModfStruct:
+      if (scalarType(a(0)->type) == f16_) fail("half GLSL.std.450 instruction " + std::to_string(in.w[4]));
       return splitFloat(in, false);
     case GLSLstd450Frexp:
     case GLSLstd450FrexpStruct:
+      if (scalarType(a(0)->type) == f16_) fail("half GLSL.std.450 instruction " + std::to_string(in.w[4]));
       return splitFloat(in, true);
     case GLSLstd450PackSnorm4x8:
       return packNormalized("air.pack.snorm4x8.v4f32", a(0));
@@ -3319,6 +3322,7 @@ Value* Translator::extInst(const Inst& in) {
       return ints("air.min.u.i32", {ints("air.max.u.i32", {a(0), a(1)}), a(2)});
     case GLSLstd450SClamp: return ints("air.min.s.i32", {ints("air.max.s.i32", {a(0), a(1)}), a(2)});
     case GLSLstd450Ldexp:
+      if (scalarType(a(0)->type) == f16_) fail("half GLSL.std.450 instruction " + std::to_string(in.w[4]));
       // Mesa's lowering: clamp the exponent to +-254 and apply it as two exact powers of two.
       return perComponent({a(0), a(1)}, [&](const ValueList& s) {
         Value* e = intrinsic("air.min.s.i32", i32_,
@@ -3413,17 +3417,20 @@ Value* Translator::extInst(const Inst& in) {
     case GLSLstd450Atanh:
       return fast("atanh", {a(0)});
     case GLSLstd450Radians:
+      if (scalarType(a(0)->type) == f16_) fail("half GLSL.std.450 instruction " + std::to_string(in.w[4]));
       // x * (pi / 180) with the constant rounded to float, as MSL's x * (M_PI_F / 180.0f) compiles.
       return perComponent({a(0)}, [&](const ValueList& s) {
         return b_->binop(FMul, s[0], m_.constFPBits(f32_, 0x3C8EFA35));
       });
     case GLSLstd450Degrees:
+      if (scalarType(a(0)->type) == f16_) fail("half GLSL.std.450 instruction " + std::to_string(in.w[4]));
       return perComponent({a(0)}, [&](const ValueList& s) {
         return b_->binop(FMul, s[0], m_.constFPBits(f32_, 0x42652EE0));
       });
     case GLSLstd450FMix:
     case GLSLstd450Step:
     case GLSLstd450SmoothStep: {
+      if (scalarType(a(0)->type) == f16_) fail("half GLSL.std.450 instruction " + std::to_string(in.w[4]));
       // Operands share one type in SPIR-V; a scalar next to a vector is splatted.
       unsigned count = in.w[4] == GLSLstd450Step ? 2 : 3;
       std::vector<Value*> ops;
@@ -3467,6 +3474,7 @@ Value* Translator::extInst(const Inst& in) {
     case GLSLstd450FaceForward:
     case GLSLstd450Reflect:
     case GLSLstd450Refract:
+      if (scalarType(a(0)->type) == f16_) fail("half geometric instruction");
       return geometric(in);
     case GLSLstd450InterpolateAtCentroid:
     case GLSLstd450InterpolateAtSample:
