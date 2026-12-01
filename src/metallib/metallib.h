@@ -30,6 +30,10 @@ enum class FunctionType : uint8_t {
 
 struct Version {
   uint16_t major, minor;
+
+  constexpr bool operator<(Version rhs) const {
+    return major < rhs.major || (major == rhs.major && minor < rhs.minor);
+  }
 };
 
 // CNST payload entry. type is an MTLDataType value (53 = bool).
@@ -87,15 +91,11 @@ struct Target {
   Version os_version{14, 0};
 };
 
-// The target for a platform and minimum OS version, as Apple's metallib tool writes it for the same deployment
-// target. A version of {0, 0} selects the oldest supported one: macOS 14 (the first with Metal 3.1) or iOS 18; older
-// versions are raised to it, and iOS has no older paths. iOS and iOS Simulator headers have platform 0x0001 (macOS
-// sets bit 15).
+// Zero selects macOS 14.0, iOS 18.0, or iOS Simulator 18.0.
+// The minimums are macOS 10.15, iOS 12.0, and iOS Simulator 13.0.
 Target make_target(Platform platform, Version min_os = {0, 0});
 
-// The AIR version Apple's compiler writes for a deployment target. macOS: 2.6 for 14, 2.7 for 15, 2.8 from 26. iOS and
-// iOS Simulator: 2.7 for 18, 2.8 from 26 (later versions are written as iOS 26). The metallib file version is the same
-// major with the minor one higher.
+// Returns the AIR version Apple's toolchain uses for this deployment target.
 Version air_version(Platform platform, Version os);
 
 // The module triple as Apple's compiler writes it for the deployment target: the arch carries the AIR version,

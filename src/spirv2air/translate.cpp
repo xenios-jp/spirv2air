@@ -159,7 +159,11 @@ class Translator {
     platform_ = options.platform == Platform::IOS            ? mtlb::Platform::IOS
                 : options.platform == Platform::IOSSimulator ? mtlb::Platform::IOSSimulator
                                                              : mtlb::Platform::MacOS;
-    target_ = mtlb::make_target(platform_, {options.minOsMajor, options.minOsMinor});
+    // 旧 AIR 调用约定尚未接入翻译流程，沿用当前翻译器的部署目标下限。
+    const uint16_t floor = platform_ == mtlb::Platform::MacOS ? 14 : 18;
+    mtlb::Version minOs{options.minOsMajor, options.minOsMinor};
+    if (minOs.major < floor) minOs = {floor, 0};
+    target_ = mtlb::make_target(platform_, minOs);
     airVersion_ = mtlb::air_version(platform_, target_.os_version);
   }
   std::vector<uint8_t> run();
