@@ -8,7 +8,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | --- | --- | --- |
 | Signed division | `OpSDiv`, `OpSRem`, `OpSMod` | Supported, including guarded zero divisors and signed overflow |
 | Unsigned division | `OpUDiv`, `OpUMod` | Supported; zero divisors are guarded |
-| Floating remainder | `OpFRem`, `OpFMod` | Supported; `OpFRem` uses the truncating AIR fmod, `OpFMod` the SPIR-V floor formula |
+| Floating remainder | `OpFRem`, `OpFMod` | Supports binary16 and binary32. `OpFRem` uses truncating AIR fmod. `OpFMod` uses the SPIR-V floor formula. |
 | Dynamic vectors | `OpVectorExtractDynamic`, `OpVectorInsertDynamic` | Supported, with a defined out-of-range choice |
 | Device index | Scalar 32-bit `BuiltIn DeviceIndex` input | Emits zero for single-device execution. |
 | Draw parameters | `BaseVertex`, `BaseInstance`, `InstanceIndex` | Vertex shaders read native Metal draw arguments. `VertexIndex` keeps the caller's selected convention. |
@@ -26,7 +26,8 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
 | Float GLSL | `FSign`, `Exp`, `Log`, `Pow` | Supported |
 | Matrix value operations | `OpMatrixTimesVector`, `OpVectorTimesMatrix`, `OpMatrixTimesScalar`, `OpMatrixTimesMatrix`, `OpOuterProduct`, `OpTranspose`; GLSL.std.450 `Determinant` and `MatrixInverse` | Matrices use column vectors. Determinant and inverse accept square matrices of order two through four. |
-| Half-precision conversions | `OpFConvert`, `OpConvertSToF`, `OpConvertUToF` | Supports scalar and vector binary16 conversion with round-to-nearest-even. |
+| Half-precision conversions | `OpFConvert`, `OpConvertSToF`, `OpConvertUToF`, `OpConvertFToS`, `OpConvertFToU` | Supports scalar and vector binary16 conversions. Conversions to binary16 use round-to-nearest-even. Conversions to 32-bit integers use the matching AIR conversion. |
+| Half-precision math | GLSL.std.450 intrinsic-backed rounding, trigonometry, and exponential functions | Uses half AIR intrinsics in ordinary mode. Explicit floating-point modes widen these calls to precise FP32 AIR and round the results back to FP16. |
 | Fused multiply-add | `OpFmaKHR`, GLSL.std.450 `Fma` | Uses the AIR fused intrinsic for 16-bit and 32-bit scalars and vector components. |
 | Fragment termination | `OpKill`, `OpTerminateInvocation` | Both end the invocation using Metal fragment discard. |
 | Dual-source output | Fragment `Index` decorations | Color outputs at location zero use indices zero and one. The caller sets the blend state. |

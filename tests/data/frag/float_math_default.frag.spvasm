@@ -16,11 +16,13 @@
         %uint = OpTypeInt 32 0
        %float = OpTypeFloat 32
         %half = OpTypeFloat 16
+       %half2 = OpTypeVector %half 2
       %float4 = OpTypeVector %float 4
         %zero = OpConstant %uint 0
     %zeroSign = OpConstant %uint 2147483648
       %f_zero = OpConstant %float 0
        %f_one = OpConstant %float 1
+        %hOne = OpConstant %half 1
          %red = OpConstantComposite %float4 %f_one %f_zero %f_zero %f_one
        %black = OpConstantComposite %float4 %f_zero %f_zero %f_zero %f_one
      %coordTy = OpTypePointer Input %float4
@@ -41,7 +43,17 @@
      %expanded = OpFConvert %float %halfSine
      %halfBits = OpBitcast %uint %expanded
         %f16Ok = OpIEqual %bool %halfBits %zeroSign
-         %pass = OpLogicalAnd %bool %f32Ok %f16Ok
+     %sinesOk = OpLogicalAnd %bool %f32Ok %f16Ok
+     %halfTan = OpExtInst %half %glsl Tan %halfX
+       %wideT = OpFConvert %float %halfTan
+       %tBits = OpBitcast %uint %wideT
+       %tanOk = OpIEqual %bool %tBits %zeroSign
+        %pair = OpCompositeConstruct %half2 %halfX %halfX
+      %cosine = OpExtInst %half2 %glsl Cos %pair
+         %cos = OpCompositeExtract %half %cosine 1
+       %cosOk = OpFOrdEqual %bool %cos %hOne
+      %trigOk = OpLogicalAnd %bool %tanOk %cosOk
+        %pass = OpLogicalAnd %bool %sinesOk %trigOk
        %result = OpSelect %float4 %pass %red %black
                OpStore %color %result
                OpReturn

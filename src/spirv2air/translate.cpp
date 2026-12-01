@@ -2308,8 +2308,17 @@ Value* Translator::intrinsic(const std::string& name, Type* ret, ValueRef args, 
 
 Value* Translator::fast(const char* op, ValueRef args) {
   // Use precise AIR intrinsics for compute shaders and explicit floating-point execution modes.
-  // Cache one declaration per operation for the current translation.
-  return perComponent(args, [&](const ValueList& s) {
+  return perComponent(args, [&](const ValueList& s) -> Value* {
+    if (s[0]->type == f16_) {
+      if (!explicitFloatMode_)
+        return intrinsic(std::string("air.") + op + ".f16", f16_, s, AttrClass::Pure);
+      // Some native half intrinsics discard the sign of zero even with fast math off.
+      ValueList wide;
+      for (Value* value : s) wide.push_back(b_->cast(FPExt, value, f32_));
+      Value* result = intrinsic(std::string("air.") + op + ".f32", f32_, wide, AttrClass::Pure);
+      return b_->cast(FPTrunc, result, f16_);
+    }
+    // Cache one FP32 declaration per operation for the current translation.
     Function* f = nullptr;
     for (const auto& [name, decl] : fastDecls_)
       if (name == op) f = decl;
@@ -2568,13 +2577,13 @@ void Translator::translate(const Inst& in) {
       break;
     case spv::OpFRem:
       set(perComponent({op(2), op(3)}, [&](const ValueList& s) {
-        return intrinsic("air.fmod.f32", f32_, s, AttrClass::Pure);
+        return intrinsic("air.fmod." + numericTypeName(s[0]->type), s[0]->type, s, AttrClass::Pure);
       }));
       break;
     case spv::OpFMod: {
       Value* quotient = b_->binop(FDiv, op(2), op(3));
       Value* floor = perComponent({quotient}, [&](const ValueList& s) {
-        return intrinsic("air.floor.f32", f32_, s, AttrClass::Pure);
+        return intrinsic("air.floor." + numericTypeName(s[0]->type), s[0]->type, s, AttrClass::Pure);
       });
       set(b_->binop(FSub, op(2), b_->binop(FMul, op(3), floor)));
       break;
@@ -2583,7 +2592,7 @@ void Translator::translate(const Inst& in) {
     case spv::OpFSub:
     case spv::OpFMul: {
       Value *x = op(2), *y = op(3);
-      if (!explicitFloatMode_) {
+      if (!explicitFloatMode_ && scalarType(x->type) == f32_) {
         // MSL compiled with fast math off still contracts a*b+c inside one expression into fmuladd, which is what
         // SPIRV-Cross's output (single-use temporaries are inlined) gets. Reproduce it for single-use products, in
         // every stage: SPIR-V and D3D12 allow contraction unless the operation is NoContraction (precise).
@@ -2705,17 +2714,9 @@ void Translator::translate(const Inst& in) {
     // ---- conversions
     case spv::OpConvertFToU:
     case spv::OpConvertFToS:
-      if (op(2)->type == f32_ || (op(2)->type->kind == Type::Vector && op(2)->type->elem == f32_)) {
-        // The conversion Apple's compiler writes for an MSL cast: it saturates and maps NaN to 0 (the results of
-        // Direct3D's ftoi and ftou), in every stage. fptoui/fptosi would be poison out of range, and guest shaders
-        // convert values they do not control the range of (a vertex index register, for one).
-        bool sign = in.op == spv::OpConvertFToS;
-        set(perComponent({op(2)}, [&](const ValueList& s) {
-          return intrinsic(sign ? "air.convert.s.i32.f.f32" : "air.convert.u.i32.f.f32", i32_, s, AttrClass::Pure);
-        }));
-      } else {
-        cast(in.op == spv::OpConvertFToU ? FPToUI : FPToSI);
-      }
+      set(perComponent({op(2)}, [&](const ValueList& s) {
+        return convertNumeric(s[0], scalarType(rt()), in.op == spv::OpConvertFToS ? 's' : 'u', 'f');
+      }));
       break;
     case spv::OpFConvert:
       if (decor_[res()].unsupportedFPRounding) fail("OpFConvert rounding mode");
@@ -3302,17 +3303,7 @@ Value* Translator::extInst(const Inst& in) {
     case GLSLstd450Log2: return fast("log2", {a(0)});
     case GLSLstd450Sqrt: return fast("sqrt", {a(0)});
     case GLSLstd450InverseSqrt: return fast("rsqrt", {a(0)});
-    case GLSLstd450Sin: {
-      Value* x = a(0);
-      if (scalarType(x->type) != f16_) return fast("sin", {x});
-      return perComponent({x}, [&](const ValueList& s) -> Value* {
-        if (!explicitFloatMode_) return intrinsic("air.sin.f16", f16_, s, AttrClass::Pure);
-        // The native FP16 sine can discard the sign of zero.
-        Value* wide = b_->cast(FPExt, s[0], f32_);
-        Value* sine = intrinsic("air.sin.f32", f32_, {wide}, AttrClass::Pure);
-        return b_->cast(FPTrunc, sine, f16_);
-      });
-    }
+    case GLSLstd450Sin: return fast("sin", {a(0)});
     case GLSLstd450Cos: return fast("cos", {a(0)});
     case GLSLstd450FMin: case GLSLstd450NMin: return fast("fmin", {a(0), a(1)});
     case GLSLstd450FMax: case GLSLstd450NMax: return fast("fmax", {a(0), a(1)});
