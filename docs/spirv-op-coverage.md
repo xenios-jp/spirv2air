@@ -12,6 +12,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Dynamic vectors | `OpVectorExtractDynamic`, `OpVectorInsertDynamic` | Supported, with a defined out-of-range choice |
 | Extended integers | `OpIAddCarry`, `OpISubBorrow`, `OpUMulExtended`, `OpSMulExtended` | Supported for both structure members and every vector lane; native AIR signed/unsigned high products |
 | Bit operations | `OpBitReverse`; `OpBitCount`, shifts, bitfield insert/extract | Supported, including zero-count extract/insert |
+| Intel integer operations | `SPV_INTEL_shader_integer_functions2` | Supports 32-bit scalars and vectors. Count, absolute difference, saturating arithmetic and averages use AIR intrinsics available at both minimum targets. |
 | Classification | `OpIsInf`; `OpIsNan` | Supported |
 | Compiler hints | `OpAssumeTrueKHR`, `OpExpectKHR` | The assumption is ignored and the expected-value hint returns the original input. |
 | Selection/copy | Vector/scalar `OpSelect`, `OpCopyObject`; `OpCopyLogical` | Supported |

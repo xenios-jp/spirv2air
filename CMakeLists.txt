@@ -153,6 +153,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(local_copy_alignment compute/local_copy_alignment.comp.spvasm vulkan1.3)
   assemble(local_copy_bool_vector compute/local_copy_bool_vector.comp.spvasm vulkan1.3)
   assemble(offline_expect_assume offline/expect_assume.comp.spvasm vulkan1.3)
+  assemble(offline_intel_integer offline/intel_integer.comp.spvasm vulkan1.3)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
   set(TEST_SPV ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${dispatch_SPV}
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
@@ -163,7 +164,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
-                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV})
+                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV} ${offline_local_copy_SPV} ${offline_intel_integer_SPV})
   add_executable(cpu_tests tests/cpu_tests.cpp)
   target_include_directories(cpu_tests PRIVATE "${SPIRV2AIR_SPIRV_HEADERS_DIR}")
   target_link_libraries(cpu_tests PRIVATE spirv2air airkit)
@@ -232,6 +233,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_ieee_translate COMMAND spirv2air_cli ${ieee_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/ieee-output.metallib --buffer 0:0:0 --buffer 0:1:1)
     set_tests_properties(cpu_ieee_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_intel_integer_translate COMMAND spirv2air_cli ${offline_intel_integer_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/intel-integer.metallib --buffer 0:0:0 --buffer 0:1:1)
+    set_tests_properties(cpu_intel_integer_translate PROPERTIES LABELS CPU)
     add_test(NAME cpu_expect_assume_translate COMMAND spirv2air_cli ${offline_expect_assume_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/expect-assume.metallib --buffer 0:0:0)
     set_tests_properties(cpu_expect_assume_translate PROPERTIES LABELS CPU)

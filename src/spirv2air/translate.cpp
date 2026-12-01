@@ -235,6 +235,7 @@ class Translator {
   Value* shiftAmount(Value* v);
   Value* convertNumeric(Value* value, Type* result, char resultKind, char sourceKind);
   Value* fusedMultiplyAdd(Value* lhs, Value* rhs, Value* addend);
+  Value* intelIntegerOperation(const Inst& in);
   Value* integerDivide(Value* x, Value* y, uint16_t op);
   Value* extendedInteger(const Inst& in);
   Value* extInst(const Inst& in);
@@ -490,7 +491,8 @@ void Translator::decode() {
             c != spv::CapabilityInterpolationFunction && c != spv::CapabilityGroupNonUniform &&
             c != spv::CapabilityGroupNonUniformVote && c != spv::CapabilityStencilExportEXT &&
             c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
-            c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR)
+            c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
+            c != spv::CapabilityIntegerFunctions2INTEL)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -2425,6 +2427,16 @@ void Translator::translate(const Inst& in) {
       set(intrinsic("air.simd_any", i1_, {op(3)}, AttrClass::Derivative));
       break;
 
+    case spv::OpUCountLeadingZerosINTEL: case spv::OpUCountTrailingZerosINTEL:
+    case spv::OpAbsISubINTEL: case spv::OpAbsUSubINTEL:
+    case spv::OpIAddSatINTEL: case spv::OpUAddSatINTEL:
+    case spv::OpIAverageINTEL: case spv::OpUAverageINTEL:
+    case spv::OpIAverageRoundedINTEL: case spv::OpUAverageRoundedINTEL:
+    case spv::OpISubSatINTEL: case spv::OpUSubSatINTEL:
+    case spv::OpIMul32x16INTEL: case spv::OpUMul32x16INTEL:
+      set(intelIntegerOperation(in));
+      break;
+
     // ---- extended, images, atomics
     case spv::OpFmaKHR:
       if (in.wc != 6) fail("invalid OpFmaKHR");
@@ -2594,6 +2606,47 @@ void Translator::translate(const Inst& in) {
 
     default: fail("opcode " + std::to_string(in.op));
   }
+}
+
+Value* Translator::intelIntegerOperation(const Inst& in) {
+  Value* lhs = val(in.operand(2));
+  if (scalarType(lhs->type) != i32_)
+    fail("Intel integer instructions require 32-bit operands");
+  switch (in.op) {
+    case spv::OpUCountLeadingZerosINTEL: case spv::OpUCountTrailingZerosINTEL: {
+      const auto name = in.op == spv::OpUCountLeadingZerosINTEL ? "air.clz.i32" : "air.ctz.i32";
+      // 第二个参数为 false，输入为零时返回操作数位宽。
+      return perComponent({lhs}, [&](const ValueList& s) {
+        return intrinsic(name, i32_, {s[0], m_.constInt(i1_, 0)}, AttrClass::Pure);
+      });
+    }
+    case spv::OpIMul32x16INTEL: case spv::OpUMul32x16INTEL: {
+      const bool signExtend = in.op == spv::OpIMul32x16INTEL;
+      return perComponent({lhs, val(in.operand(3))}, [&](const ValueList& s) {
+        Value* low = b_->cast(Trunc, s[1], i16_);
+        return b_->binop(Mul, s[0], b_->cast(signExtend ? SExt : ZExt, low, i32_));
+      });
+    }
+    default: break;
+  }
+
+  const char* name;
+  switch (in.op) {
+    case spv::OpAbsISubINTEL: name = "air.abs_diff.s.i32"; break;
+    case spv::OpAbsUSubINTEL: name = "air.abs_diff.u.i32"; break;
+    case spv::OpIAddSatINTEL: name = "air.add_sat.s.i32"; break;
+    case spv::OpUAddSatINTEL: name = "air.add_sat.u.i32"; break;
+    case spv::OpIAverageINTEL: name = "air.hadd.s.i32"; break;
+    case spv::OpUAverageINTEL: name = "air.hadd.u.i32"; break;
+    case spv::OpIAverageRoundedINTEL: name = "air.rhadd.s.i32"; break;
+    case spv::OpUAverageRoundedINTEL: name = "air.rhadd.u.i32"; break;
+    case spv::OpISubSatINTEL: name = "air.sub_sat.s.i32"; break;
+    case spv::OpUSubSatINTEL: name = "air.sub_sat.u.i32"; break;
+    default: fail("unsupported Intel integer instruction");
+  }
+  return perComponent({lhs, val(in.operand(3))}, [&](const ValueList& s) {
+    return intrinsic(name, i32_, s, AttrClass::Pure);
+  });
 }
 
 Value* Translator::extInst(const Inst& in) {
