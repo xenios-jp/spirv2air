@@ -1,0 +1,56 @@
+; Query a runtime array after dynamically selecting its storage buffer.
+OpCapability Shader
+OpCapability StorageBufferArrayDynamicIndexing
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %group_id %inputs %output
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %group_id BuiltIn WorkgroupId
+OpMemberDecorate %item 0 Offset 0
+OpMemberDecorate %item 1 Offset 4
+OpMemberDecorate %item 2 Offset 8
+OpDecorate %values ArrayStride 12
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 16
+OpDecorate %inputs DescriptorSet 0
+OpDecorate %inputs Binding 1
+OpDecorate %inputs NonWritable
+OpDecorate %results ArrayStride 4
+OpDecorate %result_block Block
+OpMemberDecorate %result_block 0 Offset 0
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 3
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%zero = OpConstant %uint 0
+%two = OpConstant %uint 2
+%item = OpTypeStruct %uint %uint %uint
+%values = OpTypeRuntimeArray %item
+%block = OpTypeStruct %uint %values
+%inputs_type = OpTypeArray %block %two
+%results = OpTypeArray %uint %two
+%result_block = OpTypeStruct %results
+%group_ptr = OpTypePointer Input %uint3
+%inputs_ptr = OpTypePointer StorageBuffer %inputs_type
+%block_ptr = OpTypePointer StorageBuffer %block
+%result_ptr = OpTypePointer StorageBuffer %result_block
+%uint_ptr = OpTypePointer StorageBuffer %uint
+%function = OpTypeFunction %void
+%group_id = OpVariable %group_ptr Input
+%inputs = OpVariable %inputs_ptr StorageBuffer
+%output = OpVariable %result_ptr StorageBuffer
+%main = OpFunction %void None %function
+%entry = OpLabel
+%group = OpLoad %uint3 %group_id
+%index = OpCompositeExtract %uint %group 0
+%selected = OpAccessChain %block_ptr %inputs %index
+%copy = OpCopyObject %block_ptr %selected
+%length = OpArrayLength %uint %copy 1
+%header_ptr = OpAccessChain %uint_ptr %selected %zero
+%header = OpLoad %uint %header_ptr
+%value = OpIAdd %uint %length %header
+%destination = OpAccessChain %uint_ptr %output %zero %index
+OpStore %destination %value
+OpReturn
+OpFunctionEnd

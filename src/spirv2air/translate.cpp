@@ -166,6 +166,7 @@ struct Pointer {
   Value* ptr = nullptr;       // Private: pointer to type's LLVM type; Buffer: i8 addrspace(N)* base
   Value* offset = nullptr;    // Buffer: i64 byte offset from ptr
   unsigned addrSpace = 0;     // Buffer
+  Value* bufferSlot = nullptr;  // Metal storage buffer slot for OpArrayLength
   MatrixLayout matrix;
   uint32_t vectorStride = 0;  // Zero means contiguous scalar lanes.
   uint32_t variable = kNone;  // the root OpVariable
@@ -194,6 +195,7 @@ class Translator {
     airVersion_ = mtlb::air_version(platform_, target_.os_version);
   }
   std::vector<uint8_t> run();
+  int bufferSizeBuffer() const { return bufferSizeSlot_; }
 
  private:
   // ---- pass 1
@@ -214,6 +216,8 @@ class Translator {
   void addDirectResourceArg(uint32_t var);
   void addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpace, bool readOnly);
   void initDirectBuffer(Pointer& pointer, uint32_t var);
+  void addBufferSizeTable();
+  Value* arrayLength(const Pointer& p, uint32_t member);
   void addSampleInputs(uint32_t sampleId, uint32_t sampleMaskIn, uint32_t samplePosition);
   void buildEntry();
   void buildComputeEntry();
@@ -379,6 +383,8 @@ class Translator {
     uint32_t variable;
     std::function<Value*()> value;
   };
+  bool usesArrayLength_ = false;
+  int argBufferSizes_ = -1, bufferSizeSlot_ = -1;
   static constexpr unsigned kBufferSlots = 31;
   struct DirectBuffer {
     uint32_t variable = 0;
@@ -776,6 +782,7 @@ void Translator::decode() {
         functionBegin_ = i;
         break;
       case spv::OpFunctionEnd: functionEnd_ = i; break;
+      case spv::OpArrayLength: usesArrayLength_ = true; break;
       case spv::OpMemoryBarrier:
         if (!firstMemoryBarrier) firstMemoryBarrier = i;
         break;
@@ -1456,6 +1463,7 @@ void Translator::buildSignature() {
     retTy_ = m_.structTy("ret_main_ty");
     m_.setBody(retTy_, retTypes);
   }
+  addBufferSizeTable();
   main_ = m_.addFunction("main", m_.fnTy(retTy_ ? retTy_ : m_.voidTy(), argTypes_));
   main_->unnamedAddr = 2;
 }
@@ -1535,6 +1543,25 @@ void Translator::initDirectBuffer(Pointer& pointer, uint32_t var) {
   pointer.ptr = main_->args[argOfInput_.at(var)];
   pointer.addrSpace = pointer.ptr->type->n;
   pointer.offset = m_.constInt(i64_, 0);
+  if (argBufferSizes_ >= 0 && pointer.addrSpace == 1)
+    pointer.bufferSlot = cint(binding(var).buffer);
+}
+
+void Translator::addBufferSizeTable() {
+  if (!usesArrayLength_) return;
+  if (!directBindings()) fail("OpArrayLength requires direct buffer bindings");
+  const auto freeSlot = std::find_if(directBuffers_.begin(), directBuffers_.end(),
+                                     [](const DirectBuffer& buffer) { return !buffer.variable; });
+  if (freeSlot == directBuffers_.end()) fail("OpArrayLength requires a free Metal buffer slot");
+  const unsigned slot = unsigned(freeSlot - directBuffers_.begin());
+  bufferSizeSlot_ = int(slot);
+
+  auto S = [&](const std::string& s) { return m_.mdString(s); };
+  auto I = [&](int64_t v) { return m_.mdValue(m_.constInt(i32_, v)); };
+  argBufferSizes_ = int(addArg(m_.ptrTy(m_.vecTy(i32_, 2), 2),
+      {S("air.buffer"), S("air.location_index"), I(slot), I(1), S("air.read"), S("air.address_space"), I(2),
+       S("air.arg_type_size"), I(8), S("air.arg_type_align_size"), I(8), S("air.arg_type_name"), S("uint2"),
+       S("air.arg_name"), S("bufferSizes")}));
 }
 
 void Translator::addDirectResourceArg(uint32_t var) {
@@ -1658,6 +1685,7 @@ void Translator::buildComputeSignature() {
         fail("storage class " + std::to_string(pt.storage) + " of " + what);
     }
   }
+  addBufferSizeTable();
   main_ = m_.addFunction("main", m_.fnTy(m_.voidTy(), argTypes_));
   main_->attrs = m_.attrList({Attr::get("nounwind"), Attr::str("frame-pointer", "all"), Attr::str("no-builtins")});
 }
@@ -2295,11 +2323,13 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
       const uint32_t element = constU32(idx[0]);
       if (element >= array.count) fail("descriptor array index out of range");
       r.ptr = main_->args[directBuffers_[firstSlot + element].arg];
+      if (r.bufferSlot) r.bufferSlot = cint(firstSlot + element);
     } else {
       Value* index = val(idx[0]);
       for (unsigned i = 1; i < array.count; ++i) {
         Value* match = b_->icmp(I_EQ, index, m_.constInt(index->type, i));
         r.ptr = b_->select(match, main_->args[directBuffers_[firstSlot + i].arg], r.ptr);
+        if (r.bufferSlot) r.bufferSlot = b_->select(match, cint(firstSlot + i), r.bufferSlot);
       }
     }
     r.kind = Pointer::Buffer;
@@ -2388,6 +2418,25 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
   }
   r.type = t;
   return r;
+}
+
+Value* Translator::arrayLength(const Pointer& p, uint32_t member) {
+  if (p.kind != Pointer::Buffer || !p.bufferSlot) fail("OpArrayLength requires a direct storage block pointer");
+  const auto& block = type(p.type);
+  if (block.op != spv::OpTypeStruct || uint64_t(member) + 1 != block.members.size() ||
+      type(block.members[member]).op != spv::OpTypeRuntimeArray)
+    fail("OpArrayLength requires the last member of a storage block to be a runtime array");
+  const uint32_t memberOffset = memberDecor_.at(p.type).offset.at(member);
+  const uint32_t stride = decor_[block.members[member]].stride;
+  if (memberOffset == kNone || !stride) fail("OpArrayLength requires Offset and ArrayStride decorations");
+
+  Value* table = main_->args[argBufferSizes_];
+  Type* entryType = m_.vecTy(i32_, 2);
+  Value* address = b_->gep(entryType, table, {p.bufferSlot}, true);
+  Value* size = b_->cast(BitCast, b_->load(entryType, address, 8), i64_);
+  Value* offset = addOffset(p.offset, m_.constInt(i64_, memberOffset));
+  Value* bytes = b_->select(b_->icmp(I_UGT, size, offset), b_->binop(Sub, size, offset), m_.constInt(i64_, 0));
+  return b_->cast(Trunc, b_->binop(UDiv, bytes, m_.constInt(i64_, stride)), i32_);
 }
 
 Value* Translator::loadResource(const Pointer& p) {
@@ -2661,6 +2710,10 @@ void Translator::translate(const Inst& in) {
       store(ptrs_[in.operand(0)], op(1), isVolatile);
       break;
     }
+    case spv::OpArrayLength:
+      if (rt() != i32_) fail("OpArrayLength requires a 32-bit integer result");
+      set(arrayLength(ptrs_[in.operand(2)], in.operand(3)));
+      break;
     case spv::OpCopyMemory: {
       if (in.wc > 5 || (in.wc > 3 && in.operand(2) != spv::MemoryAccessMaskNone) ||
           (in.wc == 5 && in.operand(3) != spv::MemoryAccessMaskNone))
@@ -4482,7 +4535,9 @@ std::vector<uint8_t> Translator::run() {
 Result translate(const uint32_t* words, size_t word_count, const Options& options) {
   Result r;
   try {
-    r.metallib = Translator(words, word_count, options).run();
+    Translator translator(words, word_count, options);
+    r.metallib = translator.run();
+    r.bufferSizeBuffer = translator.bufferSizeBuffer();
   } catch (const std::exception& e) {
     r.error = e.what();
   }

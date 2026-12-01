@@ -22,6 +22,10 @@ The first two arguments are an input SPIR-V file and an output metallib file. Th
 
 Graphics shaders use the default layout in the [binding contract](bindings.md); the C++ API exposes all of it.
 
+For a shader that uses `OpArrayLength`, the CLI prints the lowest free Metal buffer slot allocated for
+the size table. Bind 64-bit byte ranges indexed by the queried storage buffer slots, including each queried
+descriptor array element. Each range starts at its bound buffer offset.
+
 Exit codes: 0 success, 1 translation rejected, 2 argument or I/O error.
 
 ## Batch mode

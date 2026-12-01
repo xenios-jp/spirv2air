@@ -166,6 +166,8 @@ int main(int argc, char** argv) {
     if (!out.write(reinterpret_cast<const char*>(result.metallib.data()), result.metallib.size())) throw std::runtime_error("cannot write output");
     out.close();
     if (!out) throw std::runtime_error("cannot finish writing output");
+    if (result.bufferSizeBuffer >= 0)
+      std::printf("Buffer size table uses Metal slot %d\n", result.bufferSizeBuffer);
     return 0;
   } catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 2; }
 }

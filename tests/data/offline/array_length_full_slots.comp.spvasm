@@ -1,0 +1,32 @@
+; All 31 Metal buffer slots are used by one descriptor array.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %buffers
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %words ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpDecorate %buffers DescriptorSet 0
+OpDecorate %buffers Binding 0
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%last = OpConstant %uint 30
+%count = OpConstant %uint 31
+%words = OpTypeRuntimeArray %uint
+%block = OpTypeStruct %uint %words
+%array = OpTypeArray %block %count
+%array_ptr = OpTypePointer StorageBuffer %array
+%block_ptr = OpTypePointer StorageBuffer %block
+%uint_ptr = OpTypePointer StorageBuffer %uint
+%function = OpTypeFunction %void
+%buffers = OpVariable %array_ptr StorageBuffer
+%main = OpFunction %void None %function
+%entry = OpLabel
+%selected = OpAccessChain %block_ptr %buffers %last
+%length = OpArrayLength %uint %selected 1
+%output = OpAccessChain %uint_ptr %selected %zero
+OpStore %output %length
+OpReturn
+OpFunctionEnd

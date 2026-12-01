@@ -28,6 +28,9 @@ inline constexpr uint32_t kSpirv2airKeepBranch = 1;
 struct Result {
   std::vector<uint8_t> metallib;  // one function, "main"
   std::string error;              // empty on success
+  // Metal slot for the OpArrayLength size table, or -1 when absent. Bind 64-bit byte ranges
+  // (little-endian uint2) indexed by the queried storage buffer slots, starting at their binding offsets.
+  int bufferSizeBuffer = -1;
   bool ok() const { return error.empty(); }
 };
 

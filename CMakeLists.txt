@@ -173,6 +173,8 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(offline_storage_buffer_array offline/storage_buffer_array.comp.spvasm vulkan1.3)
   assemble(offline_descriptor_alias offline/descriptor_alias.comp.spvasm vulkan1.3)
   assemble(offline_uniform_buffer_array offline/uniform_buffer_array.comp.spvasm vulkan1.3)
+  assemble(offline_array_length offline/array_length.comp.spvasm vulkan1.3)
+  assemble(array_length_full_slots offline/array_length_full_slots.comp.spvasm vulkan1.3)
   assemble(entry_fence compute/entry_fence.comp.spvasm vulkan1.3)
   assemble(float_preserve compute/float_preserve.comp.spvasm vulkan1.3)
   assemble(compute_float_default compute/float_math_default.comp.spvasm vulkan1.3)
@@ -206,7 +208,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
                                    ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
-                                   ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${vulkan_local_fence_SPV}
+                                   ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${array_length_full_slots_SPV} ${vulkan_local_fence_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
                                    ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
                                    ${vertex_outputs_SPV} ${per_vertex_point_size_SPV}
@@ -375,6 +377,20 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
     set_tests_properties(cpu_storage_buffer_array cpu_uniform_buffer_array cpu_descriptor_alias
       cpu_reject_buffer_slot_overflow cpu_reject_buffer_slot_overlap PROPERTIES LABELS CPU)
+    add_test(NAME cpu_array_length COMMAND spirv2air_cli ${offline_array_length_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/array-length.metallib --buffer 0:1:2 --buffer 0:3:4)
+    set_tests_properties(cpu_array_length PROPERTIES LABELS CPU
+      PASS_REGULAR_EXPRESSION "Buffer size table uses Metal slot 0")
+    add_test(NAME cpu_array_length_dense_slots COMMAND spirv2air_cli ${offline_array_length_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/array-length-dense.metallib --buffer 0:1:0 --buffer 0:3:2)
+    set_tests_properties(cpu_array_length_dense_slots PROPERTIES LABELS CPU
+      PASS_REGULAR_EXPRESSION "Buffer size table uses Metal slot 3")
+    add_test(NAME cpu_reject_array_length_full_slots COMMAND ${CMAKE_COMMAND}
+      -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${array_length_full_slots_SPV}
+      "-DARGS=--buffer;0:0:0" "-DREJECT_MESSAGE=OpArrayLength requires a free Metal buffer slot"
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-array-length-full-slots
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+    set_tests_properties(cpu_reject_array_length_full_slots PROPERTIES LABELS CPU)
     add_test(NAME cpu_workgroup_fence COMMAND spirv2air_cli ${workgroup_fence_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/workgroup-fence.metallib --buffer 0:0:0)
     add_test(NAME cpu_reject_shared_fence COMMAND ${CMAKE_COMMAND}
@@ -456,6 +472,14 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-volatile-strided
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
       set_tests_properties(apple_tools_volatile_aggregate apple_tools_volatile_strided PROPERTIES LABELS CPU)
+      add_test(NAME apple_tools_array_length COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_array_length_SPV}
+        "-DARGS=--buffer;0:1:2;--buffer;0:3:4"
+        "-DEXPECT=udiv i64.*air.location_index.*i32 0, i32 1, !\"air.read\", !\"air.address_space\", i32 2"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-array-length
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_array_length PROPERTIES LABELS CPU)
       foreach(fixture IN ITEMS storage_buffer_array descriptor_alias)
         if(fixture STREQUAL "storage_buffer_array")
           set(binding 1:2:4)
@@ -584,7 +608,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
              ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
-             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV})
+             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
       ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}
