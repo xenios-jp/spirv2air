@@ -155,11 +155,13 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(offline_expect_assume offline/expect_assume.comp.spvasm vulkan1.3)
   assemble(offline_intel_integer offline/intel_integer.comp.spvasm vulkan1.3)
   assemble(fragment_terminate frag/terminate.frag.spvasm vulkan1.1)
+  assemble(fragment_atomic_exchange frag/atomic_exchange.frag.spvasm vulkan1.3)
   set(TEST_SPV ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${dispatch_SPV}
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
                ${flat_vert_SPV} ${flat_frag_SPV} ${narrow_SPV} ${strict_math_SPV} ${strict_fma_SPV})
-  add_custom_target(test_data ALL DEPENDS ${grouped_half_rounding_SPV} ${fragment_terminate_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${half_arithmetic_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
+  add_custom_target(test_data ALL DEPENDS ${grouped_half_rounding_SPV} ${fragment_terminate_SPV}
+                                   ${fragment_atomic_exchange_SPV} ${local_copy_alignment_SPV} ${local_copy_bool_vector_SPV} ${feedback_SPV} ${TEST_SPV} ${intnoflat_SPV} ${ieee_SPV} ${pack_SPV} ${half_constants_SPV} ${half_arithmetic_SPV} ${strictmul_SPV} ${strictmul_none_SPV} ${integer_SPV} ${float_math_SPV} ${packing_SPV}
                                    ${glslext_comp_SPV} ${glslext_frag_SPV} ${atomic_extra_SPV} ${fetchstate_SPV} ${tilecull_SPV} ${barycentric_SPV} ${ordered_SPV} ${interpolate_SPV}
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
@@ -245,6 +247,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_fragment_terminate COMMAND spirv2air_cli ${fragment_terminate_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/fragment-terminate.metallib)
     set_tests_properties(cpu_fragment_terminate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_fragment_atomic_exchange COMMAND spirv2air_cli ${fragment_atomic_exchange_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/fragment-atomic-exchange.metallib --direct-bindings --buffer 0:0:0)
+    set_tests_properties(cpu_fragment_atomic_exchange PROPERTIES LABELS CPU)
     if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
       add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
@@ -376,7 +381,8 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME tilecull_gpu COMMAND tilecull_gpu ${tilecull_SPV})
     add_test(NAME tex_gpu COMMAND tex_gpu ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV}
       ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${lodbias_SPV})
-    add_test(NAME direct_gpu COMMAND direct_gpu ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV})
+    add_test(NAME direct_gpu COMMAND direct_gpu ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV}
+      ${fragment_atomic_exchange_SPV})
     set_tests_properties(airkit_gpu fold_gpu forward_gpu compute_gpu tess_gpu frag_gpu strict_math_gpu strict_fma_gpu cull_gpu dispatch_gpu tex_gpu math_gpu fc_gpu tilecull_gpu flat_gpu barycentric_gpu ordered_gpu
                          interpolate_gpu centroid_gpu direct_gpu PROPERTIES LABELS GPU RUN_SERIAL TRUE)
   endif()

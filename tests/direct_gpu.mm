@@ -43,7 +43,7 @@ static id<MTLLibrary> compileSpirv(id<MTLDevice> device, const char* path, const
 
 int main(int argc, char** argv) {
   @autoreleasepool {
-    if (argc != 4) return 2;
+    if (argc != 5) return 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return 77;
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -292,7 +292,50 @@ int main(int argc, char** argv) {
       }
     }
 
-    std::printf("PASS: image_write + direct_stencil + direct_half\n");
+    // 单个片元执行交换，同时回读交换前的值和更新后的缓冲。
+    {
+      spirv2air::Options opts;
+      opts.directBindings = true;
+      opts.bindings = {{0, 0, 0}};
+      id<MTLLibrary> lib = compileSpirv(device, argv[4], opts);
+      if (!lib) return 1;
+
+      MTLRenderPipelineDescriptor* pdesc = [MTLRenderPipelineDescriptor new];
+      pdesc.vertexFunction = vs_fn;
+      pdesc.fragmentFunction = [lib newFunctionWithName:@"main"];
+      pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+      id<MTLRenderPipelineState> pipe = [device newRenderPipelineStateWithDescriptor:pdesc error:&error];
+      if (!pipe) return std::fprintf(stderr, "exchange pipe: %s\n", error.description.UTF8String), 1;
+
+      const uint32_t initial[] = {37, 0};
+      id<MTLBuffer> state = [device newBufferWithBytes:initial length:sizeof(initial) options:MTLResourceStorageModeShared];
+      MTLTextureDescriptor* rtDesc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:1 height:1 mipmapped:NO];
+      rtDesc.usage = MTLTextureUsageRenderTarget;
+      id<MTLTexture> rt = [device newTextureWithDescriptor:rtDesc];
+      if (!state || !rt) return 1;
+
+      MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = rt;
+      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pipe];
+      [enc setFragmentBuffer:state offset:0 atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      if (cb.error) return std::fprintf(stderr, "exchange cb: %s\n", cb.error.description.UTF8String), 1;
+
+      const auto* result = static_cast<const uint32_t*>(state.contents);
+      if (result[0] != 91 || result[1] != initial[0])
+        return std::fprintf(stderr, "atomic exchange: stored %u and returned %u\n", result[0], result[1]), 1;
+    }
+
+    std::printf("PASS: image_write + direct_stencil + direct_half + fragment_atomic_exchange\n");
     return 0;
   }
 }

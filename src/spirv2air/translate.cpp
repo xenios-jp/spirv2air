@@ -3278,6 +3278,10 @@ Value* Translator::atomic(const Inst& in) {
       name = "add";
       sign = 'u';
       break;
+    case spv::OpAtomicExchange:
+      name = "xchg";
+      sign = 0;
+      break;
     default:
       if (!compute() && in.op != spv::OpAtomicSMin && in.op != spv::OpAtomicSMax && in.op != spv::OpAtomicUMin &&
           in.op != spv::OpAtomicUMax)
@@ -3302,10 +3306,6 @@ Value* Translator::atomic(const Inst& in) {
           break;
         case spv::OpAtomicUMax:
           name = "max";
-          break;
-        case spv::OpAtomicExchange:
-          name = "xchg";
-          sign = 0;
           break;
         default:
           fail("atomic operation " + std::to_string(in.op));

@@ -1,0 +1,37 @@
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %color %state
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %color Location 0
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpMemberDecorate %block 1 Offset 4
+               OpDecorate %state DescriptorSet 0
+               OpDecorate %state Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+      %float4 = OpTypeVector %float 4
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+ %replacement = OpConstant %uint 91
+       %white = OpConstant %float 1.0
+          %rgba = OpConstantComposite %float4 %white %white %white %white
+       %block = OpTypeStruct %uint %uint
+    %blockPtr = OpTypePointer StorageBuffer %block
+     %wordPtr = OpTypePointer StorageBuffer %uint
+    %colorPtr = OpTypePointer Output %float4
+       %state = OpVariable %blockPtr StorageBuffer
+       %color = OpVariable %colorPtr Output
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+      %target = OpAccessChain %wordPtr %state %zero
+    %captured = OpAccessChain %wordPtr %state %one
+         %old = OpAtomicExchange %uint %target %one %zero %replacement
+               OpStore %captured %old
+               OpStore %color %rgba
+               OpReturn
+               OpFunctionEnd

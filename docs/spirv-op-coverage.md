@@ -29,7 +29,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Exponents/scans | `Ldexp`, `FindILsb`, `FindSMsb`, `FindUMsb` | Supported |
 | Image queries | `OpImageQuerySize`, `OpImageQuerySizeLod`, `OpImageQueryLevels`, `OpImageQuerySamples` | Supported for the image types below |
 | Image extraction/LOD | `OpImage`; `OpImageQueryLod` | Supported; LOD query on 2D sampled images |
-| Atomic RMW | Add/sub, and/or/xor, signed/unsigned min/max, exchange | 32-bit operations; unsupported ordering/scope is rejected |
+| Atomic RMW | Add/sub, and/or/xor, signed/unsigned min/max, exchange | 32-bit operations; unsupported ordering/scope is rejected. Relaxed exchange also supports fragment storage buffers. |
 | Additional atomics | Load/store, integer increment/decrement, strong compare/exchange | Supported on device buffers and compute Workgroup memory; relaxed ordering |
 | Control barriers | Workgroup/subgroup execution, uniform/workgroup/cross-workgroup/image memory flags | Supported in compute, including combined flags |
 | Subgroup vote | `OpGroupNonUniformAny` at Subgroup scope | Supported as `air.simd_any`; checked in a pixel shader against MSL (`tests/centroid_gpu.mm`). `OpGroupNonUniformAll`, `AllEqual` and the other group operations are not implemented |
