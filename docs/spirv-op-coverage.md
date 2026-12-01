@@ -10,7 +10,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Unsigned division | `OpUDiv`, `OpUMod` | Supported; zero divisors are guarded |
 | Floating remainder | `OpFRem`, `OpFMod` | Supported; `OpFRem` uses the truncating AIR fmod, `OpFMod` the SPIR-V floor formula |
 | Dynamic vectors | `OpVectorExtractDynamic`, `OpVectorInsertDynamic` | Supported, with a defined out-of-range choice |
-| Device index | Scalar 32-bit `BuiltIn DeviceIndex` input | Emits `Options::deviceIndex`, which defaults to zero for a single device. |
+| Device index | Scalar 32-bit `BuiltIn DeviceIndex` input | Emits zero for single-device execution. |
 | Draw parameters | `BaseVertex`, `BaseInstance`, `InstanceIndex` | Vertex shaders read native Metal draw arguments. `VertexIndex` keeps the caller's selected convention. |
 | View index | Scalar 32-bit `BuiltIn ViewIndex` graphics input | Single-view pipelines emit zero. |
 | Replicated composites | `OpConstantCompositeReplicateEXT`, `OpCompositeConstructReplicateEXT` | Repeats one value across the elements of a vector, fixed-length array, or homogeneous struct. |

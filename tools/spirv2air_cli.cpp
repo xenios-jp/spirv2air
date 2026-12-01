@@ -91,8 +91,8 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "--help") {
     std::puts(
         "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [--buffer SET:BINDING:INDEX] [--texture SET:BINDING:INDEX] "
-        "[--push-constant INDEX] [--direct-bindings] [--device-index INDEX] [--no-jump-thread] [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--platform macos|ios|ios-simulator] [--min-os MAJOR[.MINOR]] [--half-packing-rounding rne|rtz] [--framebuffer-fetch-mask MASK]");
-    std::puts("       spirv2air_cli --manifest INPUT.txt OUTPUT_DIR [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz] [--device-index INDEX]\n       spirv2air_cli INPUT.txt OUTPUT_DIR (legacy batch form)");
+        "[--push-constant INDEX] [--direct-bindings] [--no-jump-thread] [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--platform macos|ios|ios-simulator] [--min-os MAJOR[.MINOR]] [--half-packing-rounding rne|rtz] [--framebuffer-fetch-mask MASK]");
+    std::puts("       spirv2air_cli --manifest INPUT.txt OUTPUT_DIR [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz]\n       spirv2air_cli INPUT.txt OUTPUT_DIR (legacy batch form)");
     return 0;
   }
   if (argc < 3) { std::fprintf(stderr, "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [options]; see --help\n"); return 2; }
@@ -105,8 +105,7 @@ int main(int argc, char** argv) {
         if (flag == "--half-packing-rounding") opts.halfPackingRounding = halfRounding(argv[i + 1]);
         else if (flag == "--function-constant-set") opts.graphics.functionConstantSet = int32_t(number(argv[i + 1]));
         else if (flag == "--storage-buffer") opts.graphics.storageBuffers.push_back(storageSlot(argv[i + 1]));
-        else if (flag == "--device-index") opts.deviceIndex = number(argv[i + 1]);
-        else throw std::runtime_error("--manifest accepts [--function-constant-set N] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz] [--device-index N]");
+        else throw std::runtime_error("--manifest accepts [--function-constant-set N] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz]");
       }
       return manifest(argv[2], argv[3], opts);
     }
@@ -117,7 +116,6 @@ int main(int argc, char** argv) {
       std::string flag = argv[i];
       if (flag == "--no-jump-thread") opts.jumpThread = false;
       else if (flag == "--direct-bindings") opts.directBindings = true;
-      else if (flag == "--device-index" && i + 1 < argc) opts.deviceIndex = number(argv[++i]);
       else if (flag == "--half-packing-rounding" && i + 1 < argc) opts.halfPackingRounding = halfRounding(argv[++i]);
  else if (flag == "--storage-buffer" && i + 1 < argc) opts.graphics.storageBuffers.push_back(storageSlot(argv[++i]));
       else if (flag == "--function-constant-set" && i + 1 < argc) opts.graphics.functionConstantSet = int32_t(number(argv[++i]));

@@ -916,10 +916,7 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
     ran = testComputeWords(c, argv[argc - 9], "replicated composites", 1, {14, 60, 22, 22}) && ran;
-    ran = testComputeWords(c, argv[argc - 8], "default device index", 4, {37, 38, 39, 40}) && ran;
-    spirv2air::Options deviceOptions;
-    deviceOptions.deviceIndex = 7;
-    ran = testComputeWords(c, argv[argc - 8], "device index seven", 4, {44, 45, 46, 47}, deviceOptions) && ran;
+    ran = testComputeWords(c, argv[argc - 8], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
     ran = testHlslCounter(c, argv[argc - 7]) && ran;
     ran = testComputeWords(c, argv[argc - 6], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
     ran = testComputeWords(c, argv[argc - 5], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;

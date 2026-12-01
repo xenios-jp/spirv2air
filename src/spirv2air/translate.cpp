@@ -1542,7 +1542,7 @@ void Translator::buildEntry() {
 Value* Translator::inputValue(uint32_t var, Type* t) {
   if (decor_[var].builtin == spv::BuiltInDeviceIndex) {
     if (t != i32_) fail("invalid DeviceIndex input type");
-    return m_.constInt(i32_, options_.deviceIndex);
+    return m_.constInt(i32_, 0);
   }
   if (decor_[var].builtin == spv::BuiltInViewIndex) {
     if (t != i32_) fail("invalid ViewIndex input type");
