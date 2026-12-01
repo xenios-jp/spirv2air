@@ -475,7 +475,8 @@ void Translator::decode() {
             c != spv::CapabilityFragmentBarycentricKHR && c != spv::CapabilityFragmentShaderPixelInterlockEXT &&
             c != spv::CapabilityInterpolationFunction && c != spv::CapabilityGroupNonUniform &&
             c != spv::CapabilityGroupNonUniformVote && c != spv::CapabilityStencilExportEXT &&
-            c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16)
+            c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
+            c != spv::CapabilityExpectAssumeKHR)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -2010,6 +2011,9 @@ void Translator::translate(const Inst& in) {
     case spv::OpBeginInvocationInterlockEXT: case spv::OpEndInvocationInterlockEXT:
       break;
     case spv::OpUndef: set(m_.constUndef(rt())); break;
+    // These hints do not affect the result when the assumption holds.
+    case spv::OpAssumeTrueKHR: break;
+    case spv::OpExpectKHR: set(op(2)); break;
 
     // ---- memory
     case spv::OpLoad:

@@ -1,0 +1,42 @@
+; The expected value differs from the actual index in three workgroups.
+               OpCapability Shader
+               OpCapability ExpectAssumeKHR
+               OpExtension "SPV_KHR_expect_assume"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %workgroup %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %workgroup BuiltIn WorkgroupId
+               OpDecorate %array ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %uint3 = OpTypeVector %uint 3
+        %zero = OpConstant %uint 0
+        %four = OpConstant %uint 4
+        %seed = OpConstant %uint 37
+       %array = OpTypeArray %uint %four
+       %block = OpTypeStruct %array
+       %input = OpTypePointer Input %uint3
+    %blockPtr = OpTypePointer StorageBuffer %block
+     %wordPtr = OpTypePointer StorageBuffer %uint
+   %workgroup = OpVariable %input Input
+      %output = OpVariable %blockPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %group = OpLoad %uint3 %workgroup
+       %index = OpCompositeExtract %uint %group 0
+       %valid = OpULessThan %bool %index %four
+               OpAssumeTrueKHR %valid
+        %hint = OpExpectKHR %uint %index %zero
+       %value = OpIAdd %uint %seed %hint
+     %address = OpAccessChain %wordPtr %output %zero %index
+               OpStore %address %value
+               OpReturn
+               OpFunctionEnd

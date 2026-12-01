@@ -13,6 +13,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Extended integers | `OpIAddCarry`, `OpISubBorrow`, `OpUMulExtended`, `OpSMulExtended` | Supported for both structure members and every vector lane; native AIR signed/unsigned high products |
 | Bit operations | `OpBitReverse`; `OpBitCount`, shifts, bitfield insert/extract | Supported, including zero-count extract/insert |
 | Classification | `OpIsInf`; `OpIsNan` | Supported |
+| Compiler hints | `OpAssumeTrueKHR`, `OpExpectKHR` | The assumption is ignored and the expected-value hint returns the original input. |
 | Selection/copy | Vector/scalar `OpSelect`, `OpCopyObject`; `OpCopyLogical` | Supported |
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |

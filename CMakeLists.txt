@@ -134,6 +134,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(forward_vert frag/forward.vert.spvasm vulkan1.1)
   assemble(fetchstate fc/fetchstate.frag.spvasm vulkan1.1)
   assemble(tilecull tilecull/tilecull.vert.spvasm vulkan1.1)
+  assemble(offline_expect_assume offline/expect_assume.comp.spvasm vulkan1.3)
   set(TEST_SPV ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${dispatch_SPV}
                ${quad_SPV} ${triangle_SPV} ${cull_SPV} ${sample_SPV} ${demote_SPV} ${fma_SPV}
                ${layer2da_SPV} ${tex2d_SPV} ${cube_SPV} ${cubearray_SPV} ${tex3d_SPV} ${layer2dagrad_SPV} ${cubegrad_SPV} ${tex3dgrad_SPV} ${mathieee_SPV} ${lodbias_SPV}
@@ -143,7 +144,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV}
                                    ${tables_SPV} ${dropped_SPV} ${guard_frag_SPV} ${guard_vert_SPV} ${guard_comp_SPV}
                                    ${forward_vert_SPV} ${lanes_SPV} ${keepbranch_SPV}
-                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV})
+                                   ${image_write_SPV} ${direct_stencil_SPV} ${direct_half_SPV} ${offline_expect_assume_SPV})
   add_executable(cpu_tests tests/cpu_tests.cpp)
   target_link_libraries(cpu_tests PRIVATE spirv2air airkit)
   add_dependencies(cpu_tests test_data)
@@ -211,6 +212,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_ieee_translate COMMAND spirv2air_cli ${ieee_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/ieee-output.metallib --buffer 0:0:0 --buffer 0:1:1)
     set_tests_properties(cpu_ieee_translate PROPERTIES LABELS CPU)
+    add_test(NAME cpu_expect_assume_translate COMMAND spirv2air_cli ${offline_expect_assume_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/expect-assume.metallib --buffer 0:0:0)
+    set_tests_properties(cpu_expect_assume_translate PROPERTIES LABELS CPU)
     if(SPIRV2AIR_ENABLE_DIAGNOSTICS)
       add_test(NAME cpu_dump_roundtrip COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${dispatch_SPV}
