@@ -495,7 +495,7 @@ void Translator::decode() {
             c != spv::CapabilityGroupNonUniformVote && c != spv::CapabilityStencilExportEXT &&
             c != spv::CapabilityFloat16 && c != spv::CapabilityStorageInputOutput16 &&
             c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
-            c != spv::CapabilityIntegerFunctions2INTEL)
+            c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -623,9 +623,11 @@ void Translator::decode() {
         declareType(in);
         break;
       case spv::OpConstant: case spv::OpConstantTrue: case spv::OpConstantFalse: case spv::OpConstantComposite:
-      case spv::OpConstantNull:
+      case spv::OpConstantNull: case spv::OpConstantCompositeReplicateEXT:
         declareConstant(in);
         break;
+      case spv::OpSpecConstantCompositeReplicateEXT:
+        fail("resolve replicated specialization constants before translation");
       case spv::OpUndef:  // module scope (spirv-opt hoists them there); function scope is translated in place
         if (!functionBegin_) {
           consts_[in.operand(1)] = m_.constUndef(llvmType(in.operand(0)));
@@ -794,6 +796,12 @@ void Translator::declareConstant(const Inst& in) {
     case spv::OpConstantTrue: c = m_.constInt(i1_, 1); break;
     case spv::OpConstantFalse: c = m_.constInt(i1_, 0); break;
     case spv::OpConstantNull: c = m_.constNull(t); break;
+    case spv::OpConstantCompositeReplicateEXT: {
+      if (!isConstant(in.operand(2))) fail("replicated composite constant operand");
+      const size_t elements = t->kind == Type::Struct ? t->elems.size() : t->n;
+      c = m_.constAggregate(t, std::vector<Constant*>(elements, consts_[in.operand(2)]));
+      break;
+    }
     case spv::OpConstantComposite: {
       std::vector<Constant*> ops;
       for (unsigned w = 3; w < in.wc; ++w) {
@@ -2149,6 +2157,19 @@ void Translator::translate(const Inst& in) {
         return vec ? b_->insertElement(agg, inner, cint(i)) : b_->insertValue(agg, inner, {i});
       };
       set(insert(op(3), 5));
+      break;
+    }
+    case spv::OpCompositeConstructReplicateEXT: {
+      Type* t = rt();
+      if (t->kind == Type::Vector) {
+        set(splat(op(2), t->n));
+      } else {
+        Value* result = m_.constUndef(t);
+        const size_t elements = t->kind == Type::Struct ? t->elems.size() : t->n;
+        Value* value = op(2);
+        for (unsigned i = 0; i < elements; ++i) result = b_->insertValue(result, value, {i});
+        set(result);
+      }
       break;
     }
     case spv::OpCompositeConstruct: {

@@ -10,6 +10,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Unsigned division | `OpUDiv`, `OpUMod` | Supported; zero divisors are guarded |
 | Floating remainder | `OpFRem`, `OpFMod` | Supported; `OpFRem` uses the truncating AIR fmod, `OpFMod` the SPIR-V floor formula |
 | Dynamic vectors | `OpVectorExtractDynamic`, `OpVectorInsertDynamic` | Supported, with a defined out-of-range choice |
+| Replicated composites | `OpConstantCompositeReplicateEXT`, `OpCompositeConstructReplicateEXT` | Repeats one value across the elements of a vector, fixed-length array, or homogeneous struct. |
 | Extended integers | `OpIAddCarry`, `OpISubBorrow`, `OpUMulExtended`, `OpSMulExtended` | Supported for both structure members and every vector lane; native AIR signed/unsigned high products |
 | Bit operations | `OpBitReverse`; `OpBitCount`, shifts, bitfield insert/extract | Supported, including zero-count extract/insert |
 | Intel integer operations | `SPV_INTEL_shader_integer_functions2` | Supports 32-bit scalars and vectors. Count, absolute difference, saturating arithmetic and averages use AIR intrinsics available at both minimum targets. |

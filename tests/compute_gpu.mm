@@ -819,10 +819,10 @@ bool testComputeWords(const Context& c, const char* path, const char* test, unsi
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 18)
+  if (argc != 19)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv\n"),
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -845,6 +845,7 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
+    ran = testComputeWords(c, argv[argc - 1], "replicated composites", 1, {14, 60, 22, 22}) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");
