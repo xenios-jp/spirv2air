@@ -10,6 +10,7 @@
 #include <spirv/unified1/GLSL.std.450.h>
 
 #include <algorithm>
+#include <array>
 #ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
 #include <atomic>
 #include <chrono>
@@ -118,6 +119,7 @@ struct SType {
   bool multisampled = false;      // Image (direct-binding / SubpassData)
   bool storageImage = false;      // Image (OpTypeImage Sampled == 2, OpImageWrite)
   bool isSigned = false;          // Int
+  bool containsMatrix = false;
   std::vector<uint32_t> members;  // Struct
   Type* llvm = nullptr;    // value type; null for types without one (pointers, images, runtime arrays)
 };
@@ -213,6 +215,8 @@ class Translator {
 
   // ---- arithmetic helpers
   Value* splat(Value* s, unsigned n);
+  Value* dot(Value* lhs, Value* rhs);
+  Value* matrixTimesVector(Value* matrix, Value* vector);
   template <class F> Value* perComponent(ValueRef ops, F&& f);
   Function* declare(const std::string& name, Type* ret, const std::vector<Type*>& params, AttrClass cls);
   Value* intrinsic(const std::string& name, Type* ret, ValueRef args, AttrClass cls,
@@ -497,7 +501,7 @@ void Translator::decode() {
             c != spv::CapabilityExpectAssumeKHR && c != spv::CapabilityFMAKHR &&
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
-            c != spv::CapabilityGroupNonUniformBallot)
+            c != spv::CapabilityGroupNonUniformBallot && c != spv::CapabilityGroupNonUniformArithmetic)
           fail("capability " + std::to_string(c));
         if (c == spv::CapabilityFragmentShaderPixelInterlockEXT && options_.graphics.rasterOrderedBuffer < 0)
           fail("pixel interlock requires graphics.rasterOrderedBuffer");
@@ -624,7 +628,8 @@ void Translator::decode() {
         break;
       }
       case spv::OpTypeVoid: case spv::OpTypeBool: case spv::OpTypeInt: case spv::OpTypeFloat:
-      case spv::OpTypeVector: case spv::OpTypeArray: case spv::OpTypeRuntimeArray: case spv::OpTypeStruct:
+      case spv::OpTypeVector: case spv::OpTypeMatrix:
+      case spv::OpTypeArray: case spv::OpTypeRuntimeArray: case spv::OpTypeStruct:
       case spv::OpTypePointer: case spv::OpTypeFunction: case spv::OpTypeImage: case spv::OpTypeSampler:
       case spv::OpTypeSampledImage:
         declareType(in);
@@ -732,17 +737,28 @@ void Translator::declareType(const Inst& in) {
       t.count = in.operand(2);
       t.llvm = m_.vecTy(llvmType(t.elem), t.count);
       break;
+    case spv::OpTypeMatrix:
+      t.elem = in.operand(1);
+      t.count = in.operand(2);
+      t.llvm = m_.arrayTy(llvmType(t.elem), t.count);
+      t.containsMatrix = true;
+      break;
     case spv::OpTypeArray:
       t.elem = in.operand(1);
       t.count = constU32(in.operand(2));
       if (Type* e = type(t.elem).llvm) t.llvm = m_.arrayTy(e, t.count);
+      t.containsMatrix = type(t.elem).containsMatrix;
       break;
-    case spv::OpTypeRuntimeArray: t.elem = in.operand(1); break;
+    case spv::OpTypeRuntimeArray:
+      t.elem = in.operand(1);
+      t.containsMatrix = type(t.elem).containsMatrix;
+      break;
     case spv::OpTypeStruct: {
       std::vector<Type*> elems;
       bool representable = true;
       for (unsigned w = 2; w < in.wc; ++w) {
         t.members.push_back(in.w[w]);
+        t.containsMatrix |= type(in.w[w]).containsMatrix;
         Type* e = type(in.w[w]).llvm;
         representable = representable && e;
         elems.push_back(e);
@@ -753,6 +769,9 @@ void Translator::declareType(const Inst& in) {
     case spv::OpTypePointer:
       t.storage = in.operand(1);
       t.elem = in.operand(2);
+      if (type(t.elem).containsMatrix && t.storage != spv::StorageClassFunction &&
+          t.storage != spv::StorageClassPrivate && t.storage != spv::StorageClassWorkgroup)
+        fail("matrix type requires function, private, or workgroup storage");
       break;
     case spv::OpTypeFunction: break;
     case spv::OpTypeImage:
@@ -1827,7 +1846,7 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
         uint32_t m = constU32(idx[k]);
         gidx.push_back(cint(m));
         t = st.members.at(m);
-      } else if (st.op == spv::OpTypeArray || st.op == spv::OpTypeVector) {
+      } else if (st.op == spv::OpTypeArray || st.op == spv::OpTypeVector || st.op == spv::OpTypeMatrix) {
         Value* index = val(idx[k]);
         if (base.addrSpace != 3 && st.op == spv::OpTypeVector && st.llvm->elem == i1_)
           r.boolVectorIndex = index;
@@ -1916,6 +1935,25 @@ Value* Translator::splat(Value* s, unsigned n) {
   Value* v = b_->insertElement(m_.constUndef(vt), s, cint(0));
   std::vector<Constant*> zeros(n, m_.constInt(i32_, 0));
   return b_->shuffleVector(v, m_.constUndef(vt), m_.constAggregate(m_.vecTy(i32_, n), zeros));
+}
+
+Value* Translator::dot(Value* lhs, Value* rhs) {
+  Value* result = nullptr;
+  for (unsigned i = 0; i < lhs->type->n; ++i) {
+    Value* product = b_->binop(FMul, b_->extractElement(lhs, cint(i)), b_->extractElement(rhs, cint(i)));
+    result = result ? b_->binop(FAdd, result, product) : product;
+  }
+  return result;
+}
+
+Value* Translator::matrixTimesVector(Value* matrix, Value* vector) {
+  Value* result = nullptr;
+  for (unsigned i = 0; i < matrix->type->n; ++i) {
+    Value* column = b_->extractValue(matrix, {i});
+    Value* term = b_->binop(FMul, column, splat(b_->extractElement(vector, cint(i)), column->type->n));
+    result = result ? b_->binop(FAdd, result, term) : term;
+  }
+  return result;
 }
 
 template <class F> Value* Translator::perComponent(ValueRef ops, F&& f) {
@@ -2316,14 +2354,43 @@ void Translator::translate(const Inst& in) {
     case spv::OpFNegate: set(b_->fneg(op(2))); break;
     case spv::OpSNegate: set(b_->binop(Sub, m_.constNull(rt()), op(2))); break;
     case spv::OpVectorTimesScalar: set(b_->binop(FMul, op(2), splat(op(3), rt()->n))); break;
-    case spv::OpDot: {
-      Value *a = op(2), *b = op(3);
-      Value* r = nullptr;
-      for (unsigned c = 0; c < a->type->n; ++c) {
-        Value* p = b_->binop(FMul, b_->extractElement(a, cint(c)), b_->extractElement(b, cint(c)));
-        r = r ? b_->binop(FAdd, r, p) : p;
+    case spv::OpDot: set(dot(op(2), op(3))); break;
+    case spv::OpMatrixTimesVector: set(matrixTimesVector(op(2), op(3))); break;
+    case spv::OpVectorTimesMatrix: {
+      Value* result = m_.constUndef(rt());
+      for (unsigned i = 0; i < rt()->n; ++i)
+        result = b_->insertElement(result, dot(op(2), b_->extractValue(op(3), {i})), cint(i));
+      set(result);
+      break;
+    }
+    case spv::OpMatrixTimesScalar: case spv::OpMatrixTimesMatrix: case spv::OpOuterProduct: {
+      Value* result = m_.constUndef(rt());
+      for (unsigned i = 0; i < rt()->n; ++i) {
+        Value* column;
+        if (in.op == spv::OpMatrixTimesMatrix) {
+          column = matrixTimesVector(op(2), b_->extractValue(op(3), {i}));
+        } else {
+          Value* lhs = in.op == spv::OpOuterProduct ? op(2) : b_->extractValue(op(2), {i});
+          Value* rhs = in.op == spv::OpOuterProduct ? b_->extractElement(op(3), cint(i)) : op(3);
+          column = b_->binop(FMul, lhs, splat(rhs, lhs->type->n));
+        }
+        result = b_->insertValue(result, column, {i});
       }
-      set(r);
+      set(result);
+      break;
+    }
+    case spv::OpTranspose: {
+      Value* result = m_.constUndef(rt());
+      Type* columnType = llvmType(type(in.operand(0)).elem);
+      for (unsigned i = 0; i < rt()->n; ++i) {
+        Value* column = m_.constUndef(columnType);
+        for (unsigned j = 0; j < columnType->n; ++j) {
+          Value* original = b_->extractValue(op(2), {j});
+          column = b_->insertElement(column, b_->extractElement(original, cint(i)), cint(j));
+        }
+        result = b_->insertValue(result, column, {i});
+      }
+      set(result);
       break;
     }
     case spv::OpShiftLeftLogical: set(b_->binop(Shl, op(2), shiftAmount(op(3)))); break;
@@ -2475,6 +2542,30 @@ void Translator::translate(const Inst& in) {
         return derivative(s[0], x, fine, coarse);
       }));
       break;
+    case spv::OpGroupNonUniformIAdd:
+    case spv::OpGroupNonUniformIMul:
+    case spv::OpGroupNonUniformFAdd:
+    case spv::OpGroupNonUniformFMul: {
+      if (constU32(in.operand(2)) != spv::ScopeSubgroup) fail("group operation scope");
+      const bool sum = in.op == spv::OpGroupNonUniformIAdd || in.op == spv::OpGroupNonUniformFAdd;
+      const bool floating = in.op == spv::OpGroupNonUniformFAdd || in.op == spv::OpGroupNonUniformFMul;
+      std::string name = "air.simd_";
+      switch (in.operand(3)) {
+        case spv::GroupOperationReduce: break;
+        case spv::GroupOperationInclusiveScan: name += "prefix_inclusive_"; break;
+        case spv::GroupOperationExclusiveScan: name += "prefix_exclusive_"; break;
+        default: fail("unsupported subgroup arithmetic mode");
+      }
+      name += sum ? "sum." : "product.";
+      set(perComponent({op(4)}, [&](const ValueList& values) {
+        Type* scalar = values[0]->type;
+        if (scalar != (floating ? f32_ : i32_) && (!floating || scalar != f16_))
+          fail("subgroup arithmetic scalar type");
+        return intrinsic(name + (floating ? numericTypeName(scalar) : "u.i32"),
+                         scalar, values, AttrClass::Derivative);
+      }));
+      break;
+    }
     case spv::OpGroupNonUniformElect:
     case spv::OpGroupNonUniformBallot: {
       if (constU32(in.operand(2)) != spv::ScopeSubgroup) fail("group operation scope");
@@ -2550,6 +2641,8 @@ void Translator::translate(const Inst& in) {
       sampledImageType_[res()] = image;
       break;
     }
+    case spv::OpImageSampleProjImplicitLod:
+    case spv::OpImageSampleProjExplicitLod:
     case spv::OpImageSampleImplicitLod:
     case spv::OpImageSampleExplicitLod: set(sample(in)); break;
     case spv::OpImage:
@@ -2795,6 +2888,84 @@ Value* Translator::extInst(const Inst& in) {
       });
     case GLSLstd450Fma:
       return fusedMultiplyAdd(a(0), a(1), a(2));
+    case GLSLstd450Determinant:
+    case GLSLstd450MatrixInverse: {
+      Value* matrix = a(0);
+      const unsigned size = matrix->type->n;
+      if (matrix->type->kind != Type::Array || size < 2 || size > 4 ||
+          matrix->type->elem->kind != Type::Vector || matrix->type->elem->n != size)
+        fail("matrix determinant or inverse requires a square matrix");
+      const bool inverse = in.w[4] == GLSLstd450MatrixInverse;
+      const bool half = matrix->type->elem->elem == f16_;
+      const unsigned all = (1u << size) - 1;
+      std::array<std::array<Value*, 4>, 4> original{};
+      for (unsigned c = 0; c < size; ++c) {
+        Value* column = b_->extractValue(matrix, {c});
+        for (unsigned row = 0; row < size; ++row)
+          original[c][row] = b_->extractElement(column, cint(row));
+      }
+      auto entries = original;
+      Value* inverseScale = nullptr;
+      if (inverse) {
+        // 用最大元素的指数缩放矩阵，并限制指数范围，使缩放因子及其倒数都是正规 FP32 数。
+        constexpr uint32_t kExponentMask = 0x7f800000;
+        constexpr uint32_t kMinScale = 0x00800000;  // 2^-126
+        constexpr uint32_t kMaxScale = 0x7e800000;  // 2^126
+        constexpr uint32_t kTwiceExponentBias = 0x7f000000;
+        Value* scale = cint(kMinScale);
+        for (unsigned c = 0; c < size; ++c) {
+          for (unsigned row = 0; row < size; ++row) {
+            Value*& value = entries[c][row];
+            if (half) value = b_->cast(FPExt, value, f32_);
+            Value* exponent = b_->binop(And, b_->cast(BitCast, value, i32_), cint(kExponentMask));
+            scale = b_->select(b_->icmp(I_UGT, exponent, scale), exponent, scale);
+          }
+        }
+        scale = b_->select(b_->icmp(I_UGT, scale, cint(kMaxScale)), cint(kMaxScale), scale);
+        inverseScale = b_->cast(BitCast, b_->binop(Sub, cint(kTwiceExponentBias), scale), f32_);
+        for (unsigned c = 0; c < size; ++c)
+          for (unsigned row = 0; row < size; ++row)
+            entries[c][row] = b_->binop(FMul, entries[c][row], inverseScale);
+      }
+      // 按每个子式中保留的第一列展开。
+      const auto minor = [&](const auto& self, unsigned cols, unsigned rows) -> Value* {
+        const unsigned col = __builtin_ctz(cols);
+        const unsigned restCols = cols & (cols - 1);
+        Value* determinant = nullptr;
+        bool subtract = false;
+        for (unsigned row = 0; row < size; ++row) {
+          const unsigned bit = 1u << row;
+          if (!(rows & bit)) continue;
+          Value* value = entries[col][row];
+          if (!restCols) return value;
+          Value* term = b_->binop(FMul, value, self(self, restCols, rows ^ bit));
+          determinant = determinant ? b_->binop(subtract ? FSub : FAdd, determinant, term) : term;
+          subtract = !subtract;
+        }
+        return determinant;
+      };
+      Value* determinant = minor(minor, all, all);
+      if (!inverse) return determinant;
+
+      // 奇异矩阵的结果未定义，此处返回原矩阵。
+      Value* singular = b_->fcmp(F_OEQ, determinant, m_.constNull(f32_));
+      Value* one = m_.constFloat(1);
+      Value* reciprocal = b_->binop(FDiv, one, b_->select(singular, one, determinant));
+      // 伴随矩阵是代数余子式矩阵的转置。
+      Value* result = m_.constUndef(matrix->type);
+      for (unsigned col = 0; col < size; ++col) {
+        Value* column = m_.constUndef(matrix->type->elem);
+        for (unsigned row = 0; row < size; ++row) {
+          Value* cofactor = minor(minor, all ^ (1u << row), all ^ (1u << col));
+          if ((col + row) & 1) cofactor = b_->fneg(cofactor);
+          Value* inverted = b_->binop(FMul, b_->binop(FMul, cofactor, reciprocal), inverseScale);
+          if (half) inverted = b_->cast(FPTrunc, inverted, f16_);
+          column = b_->insertElement(column, b_->select(singular, original[col][row], inverted), cint(row));
+        }
+        result = b_->insertValue(result, column, {col});
+      }
+      return result;
+    }
     case GLSLstd450Exp:
       return fast("exp", {a(0)});
     case GLSLstd450Log:
@@ -3528,6 +3699,11 @@ Value* Translator::sample(const Inst& in) {
   auto [tex, smp] = it->second;
   const SType& image = type(sampledImageType_.at(in.operand(2)));
   Value* coord = val(in.operand(3));
+  const bool project = in.op == spv::OpImageSampleProjImplicitLod || in.op == spv::OpImageSampleProjExplicitLod;
+  if (project && (image.arrayed || (image.dim != spv::Dim2D && image.dim != spv::Dim3D) ||
+                  type(image.elem).op != spv::OpTypeFloat || coord->type->kind != Type::Vector ||
+                  coord->type->elem != f32_ || coord->type->n < (image.dim == spv::Dim2D ? 3u : 4u)))
+    fail("projective sampling requires float coordinates and a non-arrayed 2D or 3D float texture");
   uint32_t mask = in.wc > 5 ? in.operand(4) : 0;
   unsigned w = 6;
   bool lod = false;
@@ -3557,6 +3733,7 @@ Value* Translator::sample(const Inst& in) {
   switch (image.dim) {
     case spv::Dim2D: {
       Value* uv = lanes(2);
+      if (project) uv = b_->binop(FDiv, uv, splat(b_->extractElement(coord, cint(2)), 2));
       Value* offset = m_.constNull(m_.vecTy(i32_, 2));
       if (image.arrayed) {
         Value* slice = arrayLayer(b_->extractElement(coord, cint(2)));
@@ -3594,16 +3771,18 @@ Value* Translator::sample(const Inst& in) {
       }
       break;
     }
-    case spv::Dim3D:
+    case spv::Dim3D: {
+      Value* uv = project ? b_->binop(FDiv, lanes(3), splat(b_->extractElement(coord, cint(3)), 3)) : coord;
       if (dx)
         r = intrinsic("air.sample_texture_3d_grad.v4f32", resultTy,
-                      {tex, smp, coord, dx, dy, zero, t, m_.constNull(m_.vecTy(i32_, 3)), cint(0)},
+                      {tex, smp, uv, dx, dy, zero, t, m_.constNull(m_.vecTy(i32_, 3)), cint(0)},
                       AttrClass::TextureRead);
       else
         r = intrinsic("air.sample_texture_3d.v4f32", resultTy,
-                      {tex, smp, coord, t, m_.constNull(m_.vecTy(i32_, 3)), lodFlag, value, zero, cint(0)},
+                      {tex, smp, uv, t, m_.constNull(m_.vecTy(i32_, 3)), lodFlag, value, zero, cint(0)},
                       AttrClass::Texture);
       break;
+    }
     default: fail("image dimension");
   }
   return b_->extractValue(r, {0});

@@ -1,0 +1,87 @@
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformArithmetic
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+         %int = OpTypeInt 32 1
+        %int2 = OpTypeVector %int 2
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+       %scope = OpConstant %uint 3
+        %four = OpConstant %uint 4
+        %five = OpConstant %uint 5
+         %ten = OpConstant %uint 10
+     %fifteen = OpConstant %uint 15
+      %twenty = OpConstant %uint 20
+  %twentyFive = OpConstant %uint 25
+    %errorBit = OpConstant %uint 2147483648
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %localTy = OpTypePointer Input %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %localTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+       %value = OpIAdd %uint %lane %one
+    %positive = OpBitcast %int %value
+    %negative = OpSNegate %int %positive
+        %pair = OpCompositeConstruct %int2 %positive %negative
+        %sumR = OpGroupNonUniformIAdd %int2 %scope Reduce %pair
+        %sumI = OpGroupNonUniformIAdd %int2 %scope InclusiveScan %pair
+        %sumE = OpGroupNonUniformIAdd %int2 %scope ExclusiveScan %pair
+    %productR = OpGroupNonUniformIMul %uint %scope Reduce %value
+    %productI = OpGroupNonUniformIMul %uint %scope InclusiveScan %value
+    %productE = OpGroupNonUniformIMul %uint %scope ExclusiveScan %value
+
+; 检查向量的第二分量与第一分量互为相反数。
+       %sumR0 = OpCompositeExtract %int %sumR 0
+       %sumR1 = OpCompositeExtract %int %sumR 1
+       %sumI0 = OpCompositeExtract %int %sumI 0
+       %sumI1 = OpCompositeExtract %int %sumI 1
+       %sumE0 = OpCompositeExtract %int %sumE 0
+       %sumE1 = OpCompositeExtract %int %sumE 1
+         %opR = OpSNegate %int %sumR0
+         %opI = OpSNegate %int %sumI0
+         %opE = OpSNegate %int %sumE0
+         %okR = OpIEqual %bool %sumR1 %opR
+         %okI = OpIEqual %bool %sumI1 %opI
+         %okE = OpIEqual %bool %sumE1 %opE
+        %okRI = OpLogicalAnd %bool %okR %okI
+          %ok = OpLogicalAnd %bool %okRI %okE
+        %flag = OpSelect %uint %ok %zero %errorBit
+
+; 每个结果占 5 位，按求和、乘积以及归约、含当前通道、排除当前通道的顺序打包。
+        %sumA = OpBitcast %uint %sumR0
+        %sumB = OpBitcast %uint %sumI0
+        %sumC = OpBitcast %uint %sumE0
+          %b1 = OpShiftLeftLogical %uint %sumB %five
+          %b2 = OpShiftLeftLogical %uint %sumC %ten
+          %b3 = OpShiftLeftLogical %uint %productR %fifteen
+          %b4 = OpShiftLeftLogical %uint %productI %twenty
+          %b5 = OpShiftLeftLogical %uint %productE %twentyFive
+          %w1 = OpBitwiseOr %uint %sumA %b1
+          %w2 = OpBitwiseOr %uint %w1 %b2
+          %w3 = OpBitwiseOr %uint %w2 %b3
+          %w4 = OpBitwiseOr %uint %w3 %b4
+          %w5 = OpBitwiseOr %uint %w4 %b5
+      %result = OpBitwiseOr %uint %w5 %flag
+         %ptr = OpAccessChain %wordTy %output %zero %lane
+               OpStore %ptr %result
+               OpReturn
+               OpFunctionEnd

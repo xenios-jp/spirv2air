@@ -1,0 +1,213 @@
+               OpCapability Shader
+               OpCapability Float16
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+        %four = OpConstant %uint 4
+          %v2 = OpTypeVector %float 2
+          %v3 = OpTypeVector %float 3
+          %v4 = OpTypeVector %float 4
+         %m22 = OpTypeMatrix %v2 2
+         %m23 = OpTypeMatrix %v3 2
+         %m32 = OpTypeMatrix %v2 3
+         %m33 = OpTypeMatrix %v3 3
+         %m44 = OpTypeMatrix %v4 4
+         %two = OpConstant %uint 2
+        %mask = OpConstant %uint 1023
+          %f0 = OpConstant %float 0
+          %f1 = OpConstant %float 1
+          %f2 = OpConstant %float 2
+          %f3 = OpConstant %float 3
+          %f4 = OpConstant %float 4
+          %f5 = OpConstant %float 5
+          %f6 = OpConstant %float 6
+          %f8 = OpConstant %float 8
+         %f10 = OpConstant %float 10
+         %f12 = OpConstant %float 12
+         %f17 = OpConstant %float 17
+         %f21 = OpConstant %float 21
+         %f28 = OpConstant %float 28
+         %f32 = OpConstant %float 32
+        %f128 = OpConstant %float 128
+         %aC1 = OpConstantComposite %v2 %f3 %f4
+         %aC2 = OpConstantComposite %v2 %f5 %f6
+          %vL = OpConstantComposite %v2 %f1 %f2
+          %vR = OpConstantComposite %v3 %f1 %f2 %f3
+         %bC0 = OpConstantComposite %v3 %f1 %f0 %f1
+         %bC1 = OpConstantComposite %v3 %f0 %f1 %f1
+           %b = OpConstantComposite %m23 %bC0 %bC1
+        %sqC0 = OpConstantComposite %v2 %f2 %f0
+        %m3C0 = OpConstantComposite %v3 %f2 %f0 %f0
+        %m3C2 = OpConstantComposite %v3 %f0 %f1 %f4
+        %m4C0 = OpConstantComposite %v4 %f2 %f0 %f0 %f0
+        %m4C2 = OpConstantComposite %v4 %f0 %f1 %f4 %f0
+        %m4C3 = OpConstantComposite %v4 %f0 %f1 %f1 %f4
+        %half = OpTypeFloat 16
+         %hv2 = OpTypeVector %half 2
+         %hm2 = OpTypeMatrix %hv2 2
+         %bv2 = OpTypeVector %bool 2
+          %h0 = OpConstant %half 0
+        %fbig = OpConstant %float 0x1p+70
+      %fsmall = OpConstant %float 0x1p-70
+        %hbig = OpConstant %half 0x1p+8
+      %hsmall = OpConstant %half 0x1p-8
+        %fneg = OpConstant %float -0.5
+       %fhalf = OpConstant %float 0.5
+       %hhalf = OpConstant %half 0.5
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %localTy = OpTypePointer Input %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %localTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+           %n = OpIAdd %uint %lane %two
+           %x = OpConvertUToF %float %n
+         %aC0 = OpCompositeConstruct %v2 %x %f2
+           %a = OpCompositeConstruct %m32 %aC0 %aC1 %aC2
+
+; 矩阵按列构造。A 有三列两行，B 有两列三行。
+          %mv = OpMatrixTimesVector %v2 %a %vR
+          %vm = OpVectorTimesMatrix %v3 %vL %a
+          %ms = OpMatrixTimesScalar %m32 %a %f2
+          %mm = OpMatrixTimesMatrix %m22 %a %b
+          %op = OpOuterProduct %m32 %vL %vR
+          %tr = OpTranspose %m23 %a
+
+; 上三角矩阵行列式为主对角线元素的乘积，各阶矩阵均有随通道变化的非对角项。
+        %sqC1 = OpCompositeConstruct %v2 %x %f4
+        %m3C1 = OpCompositeConstruct %v3 %x %f4 %f0
+        %m4C1 = OpCompositeConstruct %v4 %x %f4 %f0 %f0
+         %sq2 = OpCompositeConstruct %m22 %sqC0 %sqC1
+         %sq3 = OpCompositeConstruct %m33 %m3C0 %m3C1 %m3C2
+         %sq4 = OpCompositeConstruct %m44 %m4C0 %m4C1 %m4C2 %m4C3
+        %det2 = OpExtInst %float %glsl Determinant %sq2
+        %det3 = OpExtInst %float %glsl Determinant %sq3
+        %det4 = OpExtInst %float %glsl Determinant %sq4
+        %inv2 = OpExtInst %m22 %glsl MatrixInverse %sq2
+        %inv3 = OpExtInst %m33 %glsl MatrixInverse %sq3
+        %inv4 = OpExtInst %m44 %glsl MatrixInverse %sq4
+        %eye2 = OpMatrixTimesMatrix %m22 %sq2 %inv2
+        %eye3 = OpMatrixTimesMatrix %m33 %sq3 %inv3
+        %eye4 = OpMatrixTimesMatrix %m44 %sq4 %inv4
+         %x21 = OpFAdd %float %x %f21
+          %x4 = OpFAdd %float %x %f4
+          %x2 = OpFMul %float %x %f2
+          %x5 = OpFAdd %float %x %f5
+
+; 核对非方阵结果、行列式与逆矩阵乘积。任一比较失败时返回零。
+      %actual1 = OpCompositeExtract %float %mv 0
+          %ok1 = OpFOrdEqual %bool %actual1 %x21
+      %actual2 = OpCompositeExtract %float %mv 1
+          %ok2 = OpFOrdEqual %bool %actual2 %f28
+         %all2 = OpLogicalAnd %bool %ok1 %ok2
+      %actual3 = OpCompositeExtract %float %vm 0
+          %ok3 = OpFOrdEqual %bool %actual3 %x4
+         %all3 = OpLogicalAnd %bool %all2 %ok3
+      %actual4 = OpCompositeExtract %float %vm 2
+          %ok4 = OpFOrdEqual %bool %actual4 %f17
+         %all4 = OpLogicalAnd %bool %all3 %ok4
+      %actual5 = OpCompositeExtract %float %ms 0 0
+          %ok5 = OpFOrdEqual %bool %actual5 %x2
+         %all5 = OpLogicalAnd %bool %all4 %ok5
+      %actual6 = OpCompositeExtract %float %ms 2 1
+          %ok6 = OpFOrdEqual %bool %actual6 %f12
+         %all6 = OpLogicalAnd %bool %all5 %ok6
+      %actual7 = OpCompositeExtract %float %mm 0 0
+          %ok7 = OpFOrdEqual %bool %actual7 %x5
+         %all7 = OpLogicalAnd %bool %all6 %ok7
+      %actual8 = OpCompositeExtract %float %mm 1 1
+          %ok8 = OpFOrdEqual %bool %actual8 %f10
+         %all8 = OpLogicalAnd %bool %all7 %ok8
+      %actual9 = OpCompositeExtract %float %op 0 1
+          %ok9 = OpFOrdEqual %bool %actual9 %f2
+         %all9 = OpLogicalAnd %bool %all8 %ok9
+     %actual10 = OpCompositeExtract %float %op 2 1
+         %ok10 = OpFOrdEqual %bool %actual10 %f6
+        %all10 = OpLogicalAnd %bool %all9 %ok10
+     %actual11 = OpCompositeExtract %float %tr 0 0
+         %ok11 = OpFOrdEqual %bool %actual11 %x
+        %all11 = OpLogicalAnd %bool %all10 %ok11
+     %actual12 = OpCompositeExtract %float %tr 1 2
+         %ok12 = OpFOrdEqual %bool %actual12 %f6
+        %all12 = OpLogicalAnd %bool %all11 %ok12
+         %ok13 = OpFOrdEqual %bool %det2 %f8
+        %all13 = OpLogicalAnd %bool %all12 %ok13
+         %ok14 = OpFOrdEqual %bool %det3 %f32
+        %all14 = OpLogicalAnd %bool %all13 %ok14
+         %ok15 = OpFOrdEqual %bool %det4 %f128
+        %all15 = OpLogicalAnd %bool %all14 %ok15
+     %actual16 = OpCompositeExtract %float %eye2 1 0
+         %ok16 = OpFOrdEqual %bool %actual16 %f0
+        %all16 = OpLogicalAnd %bool %all15 %ok16
+     %actual17 = OpCompositeExtract %float %eye2 1 1
+         %ok17 = OpFOrdEqual %bool %actual17 %f1
+        %all17 = OpLogicalAnd %bool %all16 %ok17
+     %actual18 = OpCompositeExtract %float %eye3 2 0
+         %ok18 = OpFOrdEqual %bool %actual18 %f0
+        %all18 = OpLogicalAnd %bool %all17 %ok18
+     %actual19 = OpCompositeExtract %float %eye3 2 2
+         %ok19 = OpFOrdEqual %bool %actual19 %f1
+        %all19 = OpLogicalAnd %bool %all18 %ok19
+     %actual20 = OpCompositeExtract %float %eye4 3 0
+         %ok20 = OpFOrdEqual %bool %actual20 %f0
+        %all20 = OpLogicalAnd %bool %all19 %ok20
+     %actual21 = OpCompositeExtract %float %eye4 3 3
+         %ok21 = OpFOrdEqual %bool %actual21 %f1
+        %all21 = OpLogicalAnd %bool %all20 %ok21
+
+; 两种精度都测试很大和很小的矩阵，逆矩阵的非对角元素也必须保留正确符号。
+      %parity = OpBitwiseAnd %uint %lane %one
+       %large = OpIEqual %bool %parity %zero
+      %fscale = OpSelect %float %large %fbig %fsmall
+      %hscale = OpSelect %half %large %hbig %hsmall
+       %fside = OpFMul %float %fscale %fhalf
+       %hside = OpFMul %half %hscale %hhalf
+    %scaledF0 = OpCompositeConstruct %v2 %fscale %f0
+    %scaledF1 = OpCompositeConstruct %v2 %fside %fscale
+    %scaledH0 = OpCompositeConstruct %hv2 %hscale %h0
+    %scaledH1 = OpCompositeConstruct %hv2 %hside %hscale
+     %scaledF = OpCompositeConstruct %m22 %scaledF0 %scaledF1
+     %scaledH = OpCompositeConstruct %hm2 %scaledH0 %scaledH1
+       %fInvS = OpExtInst %m22 %glsl MatrixInverse %scaledF
+       %hInvS = OpExtInst %hm2 %glsl MatrixInverse %scaledH
+      %fInvC1 = OpCompositeExtract %v2 %fInvS 1
+      %hInvC1 = OpCompositeExtract %hv2 %hInvS 1
+    %hInvWide = OpFConvert %v2 %hInvC1
+        %fRec = OpSelect %float %large %fsmall %fbig
+       %hRec0 = OpSelect %half %large %hsmall %hbig
+        %hRec = OpFConvert %float %hRec0
+       %fOffD = OpFMul %float %fRec %fneg
+       %hOffD = OpFMul %float %hRec %fneg
+     %refInvF = OpCompositeConstruct %v2 %fOffD %fRec
+     %refInvH = OpCompositeConstruct %v2 %hOffD %hRec
+       %fSame = OpFOrdEqual %bv2 %fInvC1 %refInvF
+       %hSame = OpFOrdEqual %bv2 %hInvWide %refInvH
+     %fPasses = OpAll %bool %fSame
+     %hPasses = OpAll %bool %hSame
+    %scaledOk = OpLogicalAnd %bool %fPasses %hPasses
+       %allOk = OpLogicalAnd %bool %all21 %scaledOk
+      %result = OpSelect %uint %allOk %mask %zero
+         %ptr = OpAccessChain %wordTy %output %zero %lane
+               OpStore %ptr %result
+               OpReturn
+               OpFunctionEnd

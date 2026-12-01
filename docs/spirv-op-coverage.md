@@ -22,6 +22,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
 | Float GLSL | `FSign`, `Exp`, `Log`, `Pow` | Supported |
+| Matrix value operations | `OpMatrixTimesVector`, `OpVectorTimesMatrix`, `OpMatrixTimesScalar`, `OpMatrixTimesMatrix`, `OpOuterProduct`, `OpTranspose`; GLSL.std.450 `Determinant` and `MatrixInverse` | Matrices use column vectors. Determinant and inverse accept square matrices of order two through four. |
 | Half-precision conversions | `OpFConvert`, `OpConvertSToF`, `OpConvertUToF` | Supports scalar and vector binary16 conversion with round-to-nearest-even. |
 | Fused multiply-add | `OpFmaKHR`, GLSL.std.450 `Fma` | Uses the AIR fused intrinsic for 16-bit and 32-bit scalars and vector components. |
 | Fragment termination | `OpKill`, `OpTerminateInvocation` | Both end the invocation using Metal fragment discard. |
@@ -32,6 +33,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Decomposition | `Modf`, `ModfStruct`, `Frexp`, `FrexpStruct` | Supported, including signed zero and subnormal handling |
 | Exponents/scans | `Ldexp`, `FindILsb`, `FindSMsb`, `FindUMsb` | Supported |
 | Image queries | `OpImageQuerySize`, `OpImageQuerySizeLod`, `OpImageQueryLevels`, `OpImageQuerySamples` | Supported for the image types below |
+| Projective sampling | `OpImageSampleProjImplicitLod`, `OpImageSampleProjExplicitLod` | Non-arrayed 2D and 3D float textures. |
 | Image extraction/LOD | `OpImage`; `OpImageQueryLod` | Supported; LOD query on 2D sampled images |
 | Atomic RMW | Add/sub, and/or/xor, signed/unsigned min/max, exchange | 32-bit operations; unsupported ordering/scope is rejected. Relaxed exchange also supports fragment storage buffers. |
 | Additional atomics | Load/store, integer increment/decrement, strong compare/exchange | Supported on device buffers and compute Workgroup memory; relaxed ordering |
@@ -39,13 +41,15 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Control barriers | Workgroup/subgroup execution, uniform/workgroup/cross-workgroup/image memory flags | Supported in compute, including combined flags |
 | Subgroup vote | `OpGroupNonUniformAny`, `OpGroupNonUniformAll`, `OpSubgroupAnyKHR`, `OpSubgroupAllKHR`, `OpSubgroupAllEqualKHR` | Boolean votes over active lanes using AIR SIMD-group intrinsics. |
 | Subgroup election and ballot | `OpGroupNonUniformElect`, `OpGroupNonUniformBallot` | Elects the first active lane and returns ballot masks as four 32-bit words. |
+| Integer subgroup arithmetic | `OpGroupNonUniformIAdd`, `OpGroupNonUniformIMul` | Reduce, inclusive scan, and exclusive scan on 32-bit integer scalars and vectors. |
+| Floating-point subgroup arithmetic | `OpGroupNonUniformFAdd`, `OpGroupNonUniformFMul` | Reduce, inclusive scan, and exclusive scan on binary16 and binary32 scalars and vectors. |
 | Memory barriers | `OpMemoryBarrier`, non-relaxed atomic ordering | Explicitly rejected: standalone fences need a newer target |
 | Other image/storage operations | Storage image read/write, sparse images, query format/order, other dimensions | Outside the image profile; rejected |
 | Other atomic widths/forms | 64-bit/float/flag atomics, Kernel-only weak compare/exchange | Outside the Shader/32-bit capability profile; rejected |
 | Trig, interpolation and geometric GLSL | `Round`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`, `Sinh`, `Cosh`, `Tanh`, `Asinh`, `Acosh`, `Atanh`, `Radians`, `Degrees`, `FMix`, `Step`, `SmoothStep`, `Length`, `Distance`, `Cross`, `Normalize`, `FaceForward`, `Reflect`, `Refract` | Supported; checked bit for bit against MSL in compute (fast math off) and, with a small tolerance for `Refract`, in fragment |
 | Pull-model interpolation | `InterpolateAtCentroid`, `InterpolateAtSample`, `InterpolateAtOffset` on a location input or one of its components | Supported in fragment shaders; checked bit for bit against MSL interpolants and against known positions on 2X and 4X targets ([air.md](air.md#pull-model-interpolation)) |
-| Other GLSL math | `Determinant`, `MatrixInverse`, `IMix`, `PackDouble2x32`, `UnpackDouble2x32` | Not implemented |
-| Broader type/function profile | Matrices, 16/64-bit SPIR-V types, multiple functions, other execution models/capabilities | Outside this compiler's profile |
+| Other GLSL math | `IMix`, `PackDouble2x32`, `UnpackDouble2x32` | Not implemented |
+| Broader type/function profile | Matrices in stage interfaces and buffers, 16/64-bit SPIR-V types, multiple functions, other execution models/capabilities | Outside this compiler's profile |
 
 Compute images are sampled, non-arrayed 2D textures (float, signed/unsigned integer, optionally multisampled).
 Graphics images are float 2D arrays, non-arrayed cubes and 3D textures. Array size queries return the logical
