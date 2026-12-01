@@ -43,7 +43,7 @@ static id<MTLLibrary> compileSpirv(id<MTLDevice> device, const char* path, const
 
 int main(int argc, char** argv) {
   @autoreleasepool {
-    if (argc != 6) return 2;
+    if (argc != 7) return 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return 77;
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -335,11 +335,11 @@ int main(int argc, char** argv) {
         return std::fprintf(stderr, "atomic exchange: stored %u and returned %u\n", result[0], result[1]), 1;
     }
 
-    // 用横纵斜率不同的输入验证标量和向量各分量的导数宽度。
-    {
+    // 普通 Fwidth 检查各分量的绝对值之和。显式导数用 x*y 区分相邻像素的斜率。
+    for (int fixture = 5; fixture < argc; ++fixture) {
       spirv2air::Options opts;
       opts.directBindings = true;
-      id<MTLLibrary> lib = compileSpirv(device, argv[5], opts);
+      id<MTLLibrary> lib = compileSpirv(device, argv[fixture], opts);
       if (!lib) return 1;
 
       MTLRenderPipelineDescriptor* pdesc = [MTLRenderPipelineDescriptor new];
@@ -371,19 +371,25 @@ int main(int argc, char** argv) {
       [cb waitUntilCompleted];
       if (cb.error) return std::fprintf(stderr, "fwidth cb: %s\n", cb.error.description.UTF8String), 1;
 
-      constexpr float expected[] = {5.f, 2.f, 3.f, 2.f};
+      constexpr float implicit[] = {5.f, 2.f, 3.f, 2.f};
       float pixels[size * size][4] = {};
       [rt getBytes:pixels bytesPerRow:size * sizeof(pixels[0])
           fromRegion:MTLRegionMake2D(0, 0, size, size) mipmapLevel:0];
       for (unsigned p = 0; p < size * size; ++p) {
+        const unsigned column = p % size, row = p / size;
+        const float x = float(column) + 0.5f, y = float(row) + 0.5f;
+        const float coarse = float((column & ~1u) + (row & ~1u)) + 1.f;
+        const float controlled[] = {y, x, x + y, 2.f * coarse};
+        const float* expected = fixture == 5 ? implicit : controlled;
         for (unsigned c = 0; c < 4; ++c) {
           if (pixels[p][c] != expected[c])
-            return std::fprintf(stderr, "fwidth pixel %u channel %u: %g != %g\n", p, c, pixels[p][c], expected[c]), 1;
+            return std::fprintf(stderr, "%s pixel %u channel %u: %g != %g\n",
+                                argv[fixture], p, c, pixels[p][c], expected[c]), 1;
         }
       }
     }
 
-    std::puts("PASS: image_write + direct_stencil + direct_half + fragment_atomic_exchange + fragment_fwidth");
+    std::puts("PASS: image_write + direct_stencil + direct_half + fragment_atomic_exchange + fragment_fwidth + fragment_derivative_controls");
     return 0;
   }
 }

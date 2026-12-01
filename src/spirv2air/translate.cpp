@@ -235,6 +235,7 @@ class Translator {
   Value* shiftAmount(Value* v);
   Value* convertNumeric(Value* value, Type* result, char resultKind, char sourceKind);
   Value* fusedMultiplyAdd(Value* lhs, Value* rhs, Value* addend);
+  Value* derivative(Value* value, bool x, bool fine, bool coarse);
   Value* intelIntegerOperation(const Inst& in);
   Value* integerDivide(Value* x, Value* y, uint16_t op);
   Value* extendedInteger(const Inst& in);
@@ -309,6 +310,7 @@ class Translator {
   uint32_t entryId_ = kNone;
   std::vector<uint32_t> interface_;
   bool earlyFragmentTests_ = false;
+  bool needsFineDerivatives_ = false;
   const char* depthQualifier_ = "air.any";  // DepthLess / DepthGreater
   // Tessellation evaluation becomes a post-tessellation vertex function.
   enum class PatchDomain { None, Triangle, Quad } patchDomain_ = PatchDomain::None;
@@ -344,6 +346,7 @@ class Translator {
   std::vector<uint32_t> outputVars_;
   int argVertexId_ = -1, argBaseVertex_ = -1, argTlab_ = -1, argResHeap_ = -1, argSmpHeap_ = -1, argPatchId_ = -1,
       argControlPoints_ = -1;
+  int argFragmentPosition_ = -1;
   std::map<uint32_t, int> argOfInput_;  // Input variable -> argument
   // Input variables read by InterpolateAt*, which become pull-model interpolant arguments -> whether an OpLoad
   // also reads them.
@@ -628,6 +631,9 @@ void Translator::decode() {
           consts_[in.operand(1)] = m_.constUndef(llvmType(in.operand(0)));
           vals_[in.operand(1)] = consts_[in.operand(1)];
         }
+        break;
+      case spv::OpDPdxFine: case spv::OpDPdyFine: case spv::OpFwidthFine:
+        needsFineDerivatives_ = true;
         break;
       case spv::OpVariable:
         varType_[in.operand(1)] = in.operand(0);
@@ -985,10 +991,11 @@ void Translator::buildSignature() {
               {S("air.arg_type_name"), S(varyingTypeName(type(varType_[var]).elem)), S("air.arg_name"), S(name)});
     argOfInput_[var] = int(addArg(t, md));
   }
-  if (fragCoord != kNone)
-    argOfInput_[fragCoord] = int(addArg(v4f32_, {S("air.position"), S("air.center"), S("air.no_perspective"),
-                                                 S("air.arg_type_name"), S("float4"), S("air.arg_name"),
-                                                 S("position")}));
+  if (needsFineDerivatives_ || fragCoord != kNone) {
+    argFragmentPosition_ = int(addArg(v4f32_, {S("air.position"), S("air.center"), S("air.no_perspective"),
+                                              S("air.arg_type_name"), S("float4"), S("air.arg_name"), S("position")}));
+    if (fragCoord != kNone) argOfInput_[fragCoord] = argFragmentPosition_;
+  }
   if (frontFacing != kNone)
     argOfInput_[frontFacing] = int(addArg(i1_, {S("air.front_facing"), S("air.arg_type_name"), S("bool"),
                                                 S("air.arg_name"), S("front_facing")}));
@@ -2418,14 +2425,22 @@ void Translator::translate(const Inst& in) {
       set(intrinsic(name, rt(), {op(2)}, AttrClass::Derivative));
       break;
     }
-    case spv::OpDPdx: case spv::OpDPdxCoarse: case spv::OpDPdxFine:
-    case spv::OpDPdy: case spv::OpDPdyCoarse: case spv::OpDPdyFine: {
-      bool x = in.op == spv::OpDPdx || in.op == spv::OpDPdxCoarse || in.op == spv::OpDPdxFine;
+    case spv::OpFwidthCoarse: case spv::OpFwidthFine:
       set(perComponent({op(2)}, [&](const ValueList& s) {
-        return intrinsic(x ? "air.dfdx.f32" : "air.dfdy.f32", f32_, s, AttrClass::Derivative);
+        const bool fine = in.op == spv::OpFwidthFine;
+        return b_->binop(FAdd, fast("fabs", {derivative(s[0], true, fine, !fine)}),
+                              fast("fabs", {derivative(s[0], false, fine, !fine)}));
       }));
       break;
-    }
+    case spv::OpDPdx: case spv::OpDPdxCoarse: case spv::OpDPdxFine:
+    case spv::OpDPdy: case spv::OpDPdyCoarse: case spv::OpDPdyFine:
+      set(perComponent({op(2)}, [&](const ValueList& s) {
+        const bool x = in.op == spv::OpDPdx || in.op == spv::OpDPdxCoarse || in.op == spv::OpDPdxFine;
+        const bool fine = in.op == spv::OpDPdxFine || in.op == spv::OpDPdyFine;
+        const bool coarse = in.op == spv::OpDPdxCoarse || in.op == spv::OpDPdyCoarse;
+        return derivative(s[0], x, fine, coarse);
+      }));
+      break;
     case spv::OpGroupNonUniformAny:  // a vote over the SIMD-group, as MSL's simd_any
       if (constU32(in.operand(2)) != spv::ScopeSubgroup) fail("group operation scope");
       if (op(3)->type != i1_) fail("group vote predicate");
@@ -2652,6 +2667,29 @@ Value* Translator::intelIntegerOperation(const Inst& in) {
   return perComponent({lhs, val(in.operand(3))}, [&](const ValueList& s) {
     return intrinsic(name, i32_, s, AttrClass::Pure);
   });
+}
+
+Value* Translator::derivative(Value* value, bool x, bool fine, bool coarse) {
+  if (!fine && !coarse)
+    return intrinsic(std::string(x ? "air.dfdx." : "air.dfdy.") + numericTypeName(value->type),
+                     value->type, {value}, AttrClass::Derivative);
+
+  if (airVersion_ < mtlb::Version{2, 1} || value->type != f32_ ||
+      (fine && argFragmentPosition_ < 0))
+    fail("explicit derivative controls require Metal 2.1 and a float fragment input");
+
+  auto shuffle = [&](Value* v, Value* lane) {
+    return intrinsic("air.quad_shuffle.f32", f32_, {v, lane}, AttrClass::Derivative);
+  };
+  Value* first = m_.constInt(i16_, 0);
+  if (fine) {
+    // AIR 2.1 没有片元 quad 的 lane 索引。通过与 lane 0 比较像素的行或列来选择细导数的邻居。
+    Value* pixel = fast("floor", {b_->extractElement(main_->args[argFragmentPosition_], cint(x ? 1 : 0))});
+    Value* same = b_->fcmp(F_OEQ, pixel, shuffle(pixel, first));
+    first = b_->select(same, first, m_.constInt(i16_, x ? 2 : 1));
+  }
+  Value* second = b_->binop(Or, first, m_.constInt(i16_, x ? 1 : 2));
+  return b_->binop(FSub, shuffle(value, second), shuffle(value, first));
 }
 
 Value* Translator::extInst(const Inst& in) {

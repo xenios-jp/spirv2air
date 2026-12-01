@@ -24,6 +24,7 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Fused multiply-add | `OpFmaKHR`, GLSL.std.450 `Fma` | Uses the AIR fused intrinsic for 16-bit and 32-bit scalars and vector components. |
 | Fragment termination | `OpKill`, `OpTerminateInvocation` | Both end the invocation using Metal fragment discard. |
 | Fragment derivative width | `OpFwidth` | Uses native AIR for 32-bit scalar and vector operands. |
+| Fragment derivative controls | `OpDPdxFine`, `OpDPdyFine`, `OpDPdxCoarse`, `OpDPdyCoarse`, `OpFwidthFine`, `OpFwidthCoarse` | Uses quad operations for 32-bit operands. |
 | Normalized packing | Pack/Unpack Snorm/Unorm 4x8 and 2x16 | All eight, using AIR's pack/unpack intrinsics |
 | Half packing | `PackHalf2x16`, `UnpackHalf2x16` | Supported; IEEE binary16 conversion |
 | Decomposition | `Modf`, `ModfStruct`, `Frexp`, `FrexpStruct` | Supported, including signed zero and subnormal handling |
