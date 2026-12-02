@@ -83,7 +83,53 @@ static void testGroupedHalfRounding(const char* path) {
   check(false, "find the RTZ decoration in the grouped half conversion fixture");
 }
 
+static void testTexelFetch1DLod(const char* path) {
+  auto words = read(path);
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 2, 0, 2}, {0, 3, 0, 0}};
+  const auto zeroLod = run(words, options);
+  check(zeroLod.ok(), "accept explicit LOD zero for 1D fetch: " + zeroLod.error);
+
+  uint32_t one = 0;
+  size_t fetch = 0;
+  for (size_t p = 5; p < words.size(); p += words[p] >> 16) {
+    const auto op = words[p] & spv::OpCodeMask;
+    const auto count = words[p] >> spv::WordCountShift;
+    if (op == spv::OpConstant && count == 4 && words[p + 3] == 1) one = words[p + 2];
+    // The first fetch in the dimensions fixture is from the 1D texture.
+    if (op == spv::OpImageFetch && count == 8 &&
+        words[p + 5] == (spv::ImageOperandsLodMask | spv::ImageOperandsConstOffsetMask)) {
+      fetch = p;
+      break;
+    }
+  }
+  check(fetch && one, "find the 1D fetch and the constant one");
+  if (!fetch || !one) return;
+
+  auto implicit = words;
+  implicit[fetch] -= 1u << spv::WordCountShift;
+  implicit[fetch + 5] = spv::ImageOperandsConstOffsetMask;
+  implicit.erase(implicit.begin() + fetch + 6);
+  const auto omittedLod = run(implicit, options);
+  check(omittedLod.ok() && omittedLod.metallib == zeroLod.metallib,
+        "omitted LOD matches explicit zero for 1D fetch: " + omittedLod.error);
+
+  const char* diagnostic = "1D texture fetch requires a constant LOD of zero";
+  words[fetch + 6] = one;
+  auto nonzero = run(words, options);
+  check(!nonzero.ok() && nonzero.error == diagnostic,
+        "reject nonzero LOD for 1D fetch: " + nonzero.error);
+  words[fetch + 6] = words[fetch + 4];  // Reuse the dynamic scalar coordinate as the LOD.
+  auto dynamic = run(words, options);
+  check(!dynamic.ok() && dynamic.error == diagnostic,
+        "reject dynamic LOD for 1D fetch: " + dynamic.error);
+}
+
 int main(int argc, char** argv) {
+  if (argc == 3 && std::strcmp(argv[1], "--texel-fetch-1d-lod") == 0) {
+    testTexelFetch1DLod(argv[2]);
+    return failures ? 1 : 0;
+  }
   if (argc != 31) return 2;
   const int intNoFlatIndex = argc - 3;
   testGroupedHalfRounding(argv[argc - 2]);
