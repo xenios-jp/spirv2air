@@ -20,17 +20,18 @@ static uint32_t number(const std::string& text) {
   if (r.ec != std::errc{} || r.ptr != text.data() + text.size()) throw std::runtime_error("expected an unsigned decimal integer");
   return value;
 }
-static void binding(spirv2air::Options& opts, const std::string& text, bool texture) {
+static void binding(spirv2air::Options& opts, const std::string& text,
+                    uint32_t spirv2air::ResourceBinding::* slotIndex) {
   auto a = text.find(':'), b = a == text.npos ? text.npos : text.find(':', a + 1);
   if (a == text.npos || b == text.npos) throw std::runtime_error("binding must be SET:BINDING:INDEX");
   auto set = number(text.substr(0, a)), slot = number(text.substr(a + 1, b - a - 1)), index = number(text.substr(b + 1));
   for (auto& entry : opts.bindings) if (entry.set == set && entry.binding == slot) {
-    if (texture) entry.texture = index; else entry.buffer = index;
+    entry.*slotIndex = index;
     return;
   }
   spirv2air::ResourceBinding entry;
   entry.set = set; entry.binding = slot;
-  if (texture) entry.texture = index; else entry.buffer = index;
+  entry.*slotIndex = index;
   opts.bindings.push_back(entry);
 }
 static spirv2air::StorageBufferSlot storageSlot(const std::string& text) {
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "--version") { std::puts(spirv2air::kVersion); return 0; }
   if (argc == 2 && std::string(argv[1]) == "--help") {
     std::puts(
-        "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [--buffer SET:BINDING:INDEX] [--texture SET:BINDING:INDEX] "
+        "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [--buffer SET:BINDING:INDEX] [--texture SET:BINDING:INDEX] [--sampler SET:BINDING:INDEX] "
         "[--push-constant INDEX] [--direct-bindings] [--no-jump-thread] [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--platform macos|ios|ios-simulator] [--min-os MAJOR[.MINOR]] [--half-packing-rounding rne|rtz] [--framebuffer-fetch-mask MASK]");
     std::puts("       spirv2air_cli --manifest INPUT.txt OUTPUT_DIR [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz]\n       spirv2air_cli INPUT.txt OUTPUT_DIR (legacy batch form)");
     return 0;
@@ -144,13 +145,19 @@ int main(int argc, char** argv) {
         if (major > 0xffff || minor > 0xffff) throw std::runtime_error("OS version is too large");
         opts.minOsMajor = uint16_t(major);
         opts.minOsMinor = uint16_t(minor);
-      } else if ((flag == "--buffer" || flag == "--texture" || flag == "--push-constant") && i + 1 < argc) {
+      } else if ((flag == "--buffer" || flag == "--texture" || flag == "--sampler" || flag == "--push-constant") && i + 1 < argc) {
         std::string value = argv[++i];
         if (flag == "--push-constant") {
           auto index = number(value);
           if (index > uint32_t(std::numeric_limits<int>::max())) throw std::runtime_error("push constant index is too large");
           opts.pushConstantBuffer = int(index);
-        } else binding(opts, value, flag == "--texture");
+        } else if (flag == "--texture") {
+          binding(opts, value, &spirv2air::ResourceBinding::texture);
+        } else if (flag == "--sampler") {
+          binding(opts, value, &spirv2air::ResourceBinding::sampler);
+        } else {
+          binding(opts, value, &spirv2air::ResourceBinding::buffer);
+        }
       } else throw std::runtime_error("unknown option or missing argument: " + flag);
     }
     std::ifstream in(argv[1], std::ios::binary | std::ios::ate);

@@ -161,6 +161,7 @@ struct SType {
   bool arrayed = false;
   bool multisampled = false;      // Image (direct-binding / SubpassData)
   bool storageImage = false;      // Image (OpTypeImage Sampled == 2, OpImageWrite)
+  bool depthImage = false;
   bool isSigned = false;          // Int
   bool containsMatrix = false;
   bool containsNarrowInteger = false;
@@ -196,6 +197,7 @@ struct Pointer {
   enum Kind : uint8_t { Invalid, Private, Buffer, BufferArray, Resource, Attachment, FunctionConstant } kind = Invalid;
   uint32_t type = kNone;      // SPIR-V pointee type
   Value* ptr = nullptr;       // Private: pointer to type's LLVM type; Buffer: i8 addrspace(N)* base
+  Value* sampler = nullptr;  // Sampler paired with a directly bound combined image.
   Value* offset = nullptr;    // Buffer: i64 byte offset from ptr
   unsigned addrSpace = 0;     // Buffer
   Value* bufferSlot = nullptr;  // Metal storage buffer slot for OpArrayLength
@@ -264,6 +266,8 @@ class Translator {
   void buildComputeSignature();
   const char* subgroupInput(uint32_t builtin) const;
   void collectDirectTextures();
+  uint32_t directImageType(uint32_t var) const;
+  void initDirectResource(Pointer& pointer, uint32_t var);
   bool sameDescriptor(uint32_t lhs, uint32_t rhs) const;
   void addDirectResourceArg(uint32_t var);
   void addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpace, bool readOnly);
@@ -462,6 +466,8 @@ class Translator {
     int arg = -1;
   };
   std::map<unsigned, DirectTexture> directTextures_;
+  std::map<unsigned, std::pair<uint32_t, unsigned>> directSamplers_;  // Metal slot -> variable and argument.
+  std::map<uint32_t, unsigned> combinedSamplers_;
   std::vector<Type*> argTypes_;
   std::vector<std::vector<Metadata*>> argMD_;
   std::vector<Output> outputs_;
@@ -1187,6 +1193,7 @@ void Translator::declareType(const Inst& in) {
       t.elem = in.operand(1);
       if (type(t.elem).containsNarrowInteger) fail("narrow integer image component");
       t.dim = spv::Dim(in.operand(2));
+      t.depthImage = in.operand(3) == 1;
       t.arrayed = in.operand(4) != 0;
       t.multisampled = in.operand(5) != 0;
       if (t.dim == spv::DimSubpassData) {
@@ -1706,11 +1713,24 @@ bool Translator::sameDescriptor(uint32_t lhs, uint32_t rhs) const {
   return a.set != kNone && a.set == b.set && a.binding != kNone && a.binding == b.binding;
 }
 
+uint32_t Translator::directImageType(uint32_t var) const {
+  const uint32_t resourceType = type(varType_[var]).elem;
+  const auto& resource = type(resourceType);
+  return resource.op == spv::OpTypeSampledImage ? resource.elem : resourceType;
+}
+
+void Translator::initDirectResource(Pointer& pointer, uint32_t var) {
+  pointer.ptr = main_->args[argOfInput_.at(var)];
+  if (auto sampler = combinedSamplers_.find(var); sampler != combinedSamplers_.end())
+    pointer.sampler = main_->args[sampler->second];
+}
+
 void Translator::collectDirectTextures() {
   for (uint32_t var : globals_) {
     const auto& pointer = type(varType_[var]);
     if (pointer.storage != spv::StorageClassUniformConstant) continue;
-    const auto& image = type(pointer.elem);
+    const auto imageType = directImageType(var);
+    const auto& image = type(imageType);
     if (image.op != spv::OpTypeImage) continue;
     if (image.dim == spv::DimSubpassData && decor_[var].attachment == kNone)
       fail("input attachment requires InputAttachmentIndex");
@@ -1718,7 +1738,7 @@ void Translator::collectDirectTextures() {
     auto [entry, inserted] = directTextures_.try_emplace(slot, DirectTexture{var});
     auto& texture = entry->second;
     if (!inserted && (!sameDescriptor(texture.variable, var) ||
-                      type(varType_[texture.variable]).elem != pointer.elem ||
+                      directImageType(texture.variable) != imageType ||
                       (image.dim == spv::DimSubpassData &&
                        decor_[texture.variable].attachment != decor_[var].attachment)))
       fail("incompatible descriptors share a Metal texture slot");
@@ -1814,8 +1834,30 @@ void Translator::addDirectResourceArg(uint32_t var) {
       addDirectBuffer(var, uint32_t(options_.pushConstantBuffer), 2, true);
       break;
     case spv::StorageClassUniformConstant: {
-      const SType& image = type(pt.elem);
+      const auto& resource = type(pt.elem);
+      const bool combined = resource.op == spv::OpTypeSampledImage;
+      if (combined || resource.op == spv::OpTypeSampler) {
+        const unsigned slot = binding(var).sampler;
+        auto [entry, inserted] = directSamplers_.try_emplace(slot, var, 0u);
+        auto& [owner, arg] = entry->second;
+        if (!inserted && !sameDescriptor(owner, var)) fail("incompatible descriptors share a Metal sampler slot");
+        if (inserted) {
+          arg = addArg(m_.ptrTy(samplerTy_, 2),
+                       {S("air.sampler"), S("air.location_index"), I(slot), I(1),
+                        S("air.arg_type_name"), S("sampler"), S("air.arg_name"),
+                        S("sampler" + std::to_string(slot))});
+        }
+        if (!combined) {
+          argOfInput_[var] = int(arg);
+          break;
+        }
+        combinedSamplers_[var] = arg;
+      }
+      const SType& image = type(directImageType(var));
       if (image.op != spv::OpTypeImage) fail("resource " + what);
+      if (combined && (image.storageImage || image.multisampled ||
+                       image.dim == spv::DimBuffer || image.dim == spv::DimSubpassData))
+        fail("combined sampler requires an ordinary sampled image");
       const SType& texel = type(image.elem);
       std::string component = texel.op == spv::OpTypeFloat ? "float" : texel.isSigned ? "int" : "uint";
       unsigned index = binding(var).texture;
@@ -1933,7 +1975,7 @@ void Translator::buildComputeEntry() {
         break;
       case spv::StorageClassUniformConstant:
         p.kind = Pointer::Resource;
-        p.ptr = main_->args[argOfInput_.at(var)];
+        initDirectResource(p, var);
         break;
       case spv::StorageClassWorkgroup: {
         // Threadgroup memory: an internal module global, no argument.
@@ -2021,7 +2063,7 @@ void Translator::buildEntry() {
       case spv::StorageClassUniformConstant:
         if (directBindings()) {
           p.kind = Pointer::Resource;
-          p.ptr = main_->args[argOfInput_.at(var)];
+          initDirectResource(p, var);
           break;
         }
         p.kind = attachmentArgs_.count(var) ? Pointer::Attachment : Pointer::Resource;
@@ -3043,9 +3085,16 @@ void Translator::translate(const Inst& in) {
     case spv::OpLoad: {
       const bool isVolatile = hasVolatileAccess(in, 4, "OpLoad");
       const Pointer& pointer = ptrs_[in.operand(2)];
+      if (pointer.kind == Pointer::Resource && type(pointer.type).op == spv::OpTypeSampledImage) {
+        if (isVolatile) fail("volatile load requires a buffer pointer");
+        sampledImages_[res()] = {pointer.ptr, pointer.sampler};
+        sampledImageType_[res()] = type(pointer.type).elem;
+        break;
+      }
       Value* value = load(pointer, isVolatile);
       set(value);
-      if (pointer.kind == Pointer::Resource || pointer.kind == Pointer::Attachment) {
+      if ((pointer.kind == Pointer::Resource || pointer.kind == Pointer::Attachment) &&
+          type(pointer.type).op == spv::OpTypeImage) {
         loadedImageType_[res()] = pointer.type;
         const auto& image = type(pointer.type);
         if (image.storageImage)
@@ -4791,6 +4840,11 @@ Value* Translator::sample(const Inst& in) {
   if (it == sampledImages_.end()) fail("sample without OpSampledImage");
   auto [tex, smp] = it->second;
   const SType& image = type(sampledImageType_.at(in.operand(2)));
+  if (image.multisampled || image.storageImage || image.dim == spv::DimBuffer ||
+      image.dim == spv::DimSubpassData || (directBindings() && image.depthImage))
+    fail("sampling requires an ordinary non-multisampled color texture");
+  const auto& texel = type(image.elem);
+  const char* suffix = textureVectorSuffix(texel);
   Value* coord = val(in.operand(3));
   const bool project = in.op == spv::OpImageSampleProjImplicitLod || in.op == spv::OpImageSampleProjExplicitLod;
   if (project && (image.arrayed || (image.dim != spv::Dim2D && image.dim != spv::Dim3D) ||
@@ -4811,9 +4865,15 @@ Value* Translator::sample(const Inst& in) {
     dx = val(in.w[w++]);
     dy = val(in.w[w++]);
   }
-  if (mask & ~uint32_t(spv::ImageOperandsBiasMask | spv::ImageOperandsLodMask | spv::ImageOperandsGradMask))
+  Value* constOffset = nullptr;
+  if (mask & spv::ImageOperandsConstOffsetMask) constOffset = val(in.w[w++]);
+  if (mask & ~uint32_t(spv::ImageOperandsBiasMask | spv::ImageOperandsLodMask | spv::ImageOperandsGradMask |
+                       spv::ImageOperandsConstOffsetMask))
     fail("image operands " + std::to_string(mask));
-  Type* resultTy = m_.literalStructTy({v4f32_, i8_});
+  if (compute() && !lod) fail("compute texture sampling requires an explicit Lod");
+  if (constOffset && image.dim == spv::DimCube) fail("offset for cube texture");
+  Type* vec = m_.vecTy(texel.op == spv::OpTypeFloat ? f32_ : i32_, 4);
+  Type* resultTy = m_.literalStructTy({vec, i8_});
   Value* zero = m_.constFloat(0.0f);
   Value* t = m_.constInt(i1_, 1);
   Value* lodFlag = m_.constInt(i1_, lod ? 1 : 0);
@@ -4827,20 +4887,20 @@ Value* Translator::sample(const Inst& in) {
     case spv::Dim2D: {
       Value* uv = lanes(2);
       if (project) uv = b_->binop(FDiv, uv, splat(b_->extractElement(coord, cint(2)), 2));
-      Value* offset = m_.constNull(m_.vecTy(i32_, 2));
+      Value* offset = constOffset ? constOffset : m_.constNull(m_.vecTy(i32_, 2));
       if (image.arrayed) {
         Value* slice = arrayLayer(b_->extractElement(coord, cint(2)));
         if (dx)
-          r = intrinsic("air.sample_texture_2d_array_grad.v4f32", resultTy,
+          r = intrinsic(std::string("air.sample_texture_2d_array_grad") + suffix, resultTy,
                         {tex, smp, uv, slice, dx, dy, zero, t, offset, cint(0)}, AttrClass::TextureRead);
         else
-          r = intrinsic("air.sample_texture_2d_array.v4f32", resultTy,
+          r = intrinsic(std::string("air.sample_texture_2d_array") + suffix, resultTy,
                         {tex, smp, uv, slice, t, offset, lodFlag, value, zero, cint(0)}, AttrClass::Texture);
       } else if (dx) {
-        r = intrinsic("air.sample_texture_2d_grad.v4f32", resultTy, {tex, smp, uv, dx, dy, zero, t, offset, cint(0)},
+        r = intrinsic(std::string("air.sample_texture_2d_grad") + suffix, resultTy, {tex, smp, uv, dx, dy, zero, t, offset, cint(0)},
                       AttrClass::TextureRead);
       } else {
-        r = intrinsic("air.sample_texture_2d.v4f32", resultTy, {tex, smp, uv, t, offset, lodFlag, value, zero, cint(0)},
+        r = intrinsic(std::string("air.sample_texture_2d") + suffix, resultTy, {tex, smp, uv, t, offset, lodFlag, value, zero, cint(0)},
                       AttrClass::Texture);
       }
       break;
@@ -4850,29 +4910,30 @@ Value* Translator::sample(const Inst& in) {
       if (image.arrayed) {
         Value* slice = arrayLayer(b_->extractElement(coord, cint(3)));
         if (dx)
-          r = intrinsic("air.sample_texture_cube_array_grad.v4f32", resultTy,
+          r = intrinsic(std::string("air.sample_texture_cube_array_grad") + suffix, resultTy,
                         {tex, smp, dir, slice, dx, dy, zero, cint(0)}, AttrClass::TextureRead);
         else
-          r = intrinsic("air.sample_texture_cube_array.v4f32", resultTy,
+          r = intrinsic(std::string("air.sample_texture_cube_array") + suffix, resultTy,
                         {tex, smp, dir, slice, lodFlag, value, zero, cint(0)}, AttrClass::Texture);
       } else if (dx) {
-        r = intrinsic("air.sample_texture_cube_grad.v4f32", resultTy, {tex, smp, dir, dx, dy, zero, cint(0)},
+        r = intrinsic(std::string("air.sample_texture_cube_grad") + suffix, resultTy, {tex, smp, dir, dx, dy, zero, cint(0)},
                       AttrClass::TextureRead);
       } else {
-        r = intrinsic("air.sample_texture_cube.v4f32", resultTy, {tex, smp, dir, lodFlag, value, zero, cint(0)},
+        r = intrinsic(std::string("air.sample_texture_cube") + suffix, resultTy, {tex, smp, dir, lodFlag, value, zero, cint(0)},
                       AttrClass::Texture);
       }
       break;
     }
     case spv::Dim3D: {
       Value* uv = project ? b_->binop(FDiv, lanes(3), splat(b_->extractElement(coord, cint(3)), 3)) : coord;
+      Value* offset = constOffset ? constOffset : m_.constNull(m_.vecTy(i32_, 3));
       if (dx)
-        r = intrinsic("air.sample_texture_3d_grad.v4f32", resultTy,
-                      {tex, smp, uv, dx, dy, zero, t, m_.constNull(m_.vecTy(i32_, 3)), cint(0)},
+        r = intrinsic(std::string("air.sample_texture_3d_grad") + suffix, resultTy,
+                      {tex, smp, uv, dx, dy, zero, t, offset, cint(0)},
                       AttrClass::TextureRead);
       else
-        r = intrinsic("air.sample_texture_3d.v4f32", resultTy,
-                      {tex, smp, uv, t, m_.constNull(m_.vecTy(i32_, 3)), lodFlag, value, zero, cint(0)},
+        r = intrinsic(std::string("air.sample_texture_3d") + suffix, resultTy,
+                      {tex, smp, uv, t, offset, lodFlag, value, zero, cint(0)},
                       AttrClass::Texture);
       break;
     }
