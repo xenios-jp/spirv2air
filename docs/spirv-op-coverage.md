@@ -23,6 +23,8 @@ This is an audit of common operations, not a claim that every SPIR-V capability 
 | Selection/copy | Vector/scalar `OpSelect`, `OpCopyObject`; `OpCopyLogical` | Supported |
 | Memory access operands | `OpLoad`, `OpStore`, `OpCopyMemory` | Accepts `None`, `Aligned`, and `Nontemporal`. Keeps existing type and layout alignment and preserves `Volatile` on buffer accesses. Rejects unsupported memory operands, including availability and visibility. |
 | Typed memory copy | `OpCopyMemory` | Copies matching fixed-size values through function-local or buffer pointers, reading the full value before storing. |
+| Variable pointers | `OpPtrAccessChain`, `OpPtrEqual`, `OpPtrNotEqual`, `OpPtrDiff` | Direct-bound storage buffers and workgroup memory support pointer selection, phi nodes, and pointer values in function-local storage. Storage-buffer pointer arithmetic uses the declared element stride. |
+| Resource value copies | `OpCopyObject` | Preserves image and sampled-image metadata for fetches, queries, and sampling, and carries SampleId through copies for framebuffer fetch. |
 | Quantization | `OpQuantizeToF16` | Supported: half rounding, then half subnormals flush to signed zero |
 | Integer GLSL | `SAbs`, `SSign`, `UClamp`; signed/unsigned min/max and `SClamp` | Supported |
 | Float GLSL | `FSign`, `Exp`, `Log`, `Pow` | Supported |

@@ -34,7 +34,8 @@ OpDecorate %previous InputAttachmentIndex 0
 %entry = OpLabel
 %s = OpLoad %int %sid
 %im = OpLoad %image %previous
-%old = OpImageRead %float4 %im %zero Sample %s
+%s_copy = OpCopyObject %int %s
+%old = OpImageRead %float4 %im %zero Sample %s_copy
 %sp = OpIAdd %int %s %one
 %sf = OpConvertSToF %float %sp
 %blue = OpFMul %float %sf %sixteenth

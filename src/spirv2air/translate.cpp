@@ -199,6 +199,7 @@ struct Pointer {
   Value* bufferSlot = nullptr;  // Metal storage buffer slot for OpArrayLength
   MatrixLayout matrix;
   uint32_t vectorStride = 0;  // Zero means contiguous scalar lanes.
+  uint32_t elementStride = 0;  // Byte stride of the array, matrix, or vector reached by the access chain.
   uint32_t variable = kNone;  // the root OpVariable
   Value* boolVectorIndex = nullptr;  // When non-null, ptr points to the boolean vector containing this component.
   // FunctionConstant: the uint4 constant is member 0 of the block; component selects one element (-1: all four), by
@@ -264,7 +265,13 @@ class Translator {
   BasicBlock* block(uint32_t label);
 
   // ---- memory
+  Value* byteAddress(const Pointer& p, Builder& builder);
   Value* bufferAddress(const Pointer& p, Type* elem);
+  Value* pointerValue(uint32_t id, Builder& builder, bool addressOnly = false);
+  Pointer pointerFromValue(const SType& type, Value* value);
+  uint32_t pointerStride(uint32_t id) const;
+  Pointer pointerAccessChain(const Inst& in);
+  Value* pointerDifference(const Inst& in);
   Value* load(const Pointer& p, bool isVolatile = false);
   std::pair<Pointer, uint32_t> bufferElementLayout(Pointer p);
   Pointer bufferMember(Pointer p, uint32_t index);
@@ -413,7 +420,7 @@ class Translator {
     uint32_t variable;
     std::function<Value*()> value;
   };
-  bool usesArrayLength_ = false;
+  bool usesArrayLength_ = false, variablePointers_ = false;
   int argBufferSizes_ = -1, bufferSizeSlot_ = -1;
   static constexpr unsigned kBufferSlots = 31;
   struct DirectBuffer {
@@ -584,7 +591,10 @@ void Translator::decode() {
     switch (in.op) {
       case spv::OpCapability: {
         uint32_t c = in.operand(0);
-        if (c != spv::CapabilityShader && c != spv::CapabilityDenormFlushToZero &&
+        const bool variablePointers = c == spv::CapabilityVariablePointers ||
+                                      c == spv::CapabilityVariablePointersStorageBuffer;
+        variablePointers_ |= variablePointers;
+        if (!variablePointers && c != spv::CapabilityShader && c != spv::CapabilityDenormFlushToZero &&
             c != spv::CapabilityDerivativeControl && c != spv::CapabilityDemoteToHelperInvocation &&
             c != spv::CapabilityInputAttachment && c != spv::CapabilityImageQuery && c != spv::CapabilityTessellation &&
             c != spv::CapabilitySampleRateShading && c != spv::CapabilityClipDistance &&
@@ -789,6 +799,7 @@ void Translator::decode() {
         fail("resolve replicated specialization constants before translation");
       case spv::OpUndef:  // module scope (spirv-opt hoists them there); function scope is translated in place
         if (!functionBegin_) {
+          if (type(in.operand(0)).op == spv::OpTypePointer) varType_[in.operand(1)] = in.operand(0);
           consts_[in.operand(1)] = m_.constUndef(llvmType(in.operand(0)));
           vals_[in.operand(1)] = consts_[in.operand(1)];
         }
@@ -822,7 +833,8 @@ void Translator::decode() {
       case spv::OpCopyObject:
       case spv::OpCopyLogical:
       case spv::OpAccessChain:
-      case spv::OpInBoundsAccessChain: {
+      case spv::OpInBoundsAccessChain:
+      case spv::OpPtrAccessChain: {
         uint32_t base = in.operand(2);
         root[in.operand(1)] = root[base] != kNone ? root[base] : base;
         break;
@@ -863,6 +875,8 @@ void Translator::decode() {
       if (auto it = pulled_.find(root[p] != kNone ? root[p] : p); it != pulled_.end()) it->second = true;
     }
   if (entryId_ == kNone || !functionBegin_ || !functionEnd_) fail("no entry point");
+  if (variablePointers_ && !directBindings())
+    fail("variable pointers require direct resource bindings");
   if (localVulkanMemoryModel_ && !compute())
     fail("Vulkan memory model requires a compute entry point");
   for (const auto& [target, flags] : floatMathDefaults) {
@@ -897,7 +911,7 @@ void Translator::decode() {
 }
 
 void Translator::checkEntryFence(size_t index, const std::vector<uint32_t>& root) {
-  if (localSize_[0] != 1 || localSize_[1] != 1 || localSize_[2] != 1 ||
+  if (variablePointers_ || localSize_[0] != 1 || localSize_[1] != 1 || localSize_[2] != 1 ||
       index < functionBegin_ + 3 || index >= functionEnd_)
     return;
   const Inst& control = insts_[index - 1];
@@ -1039,6 +1053,21 @@ void Translator::declareType(const Inst& in) {
           t.storage != spv::StorageClassWorkgroup && t.storage != spv::StorageClassUniform &&
           t.storage != spv::StorageClassStorageBuffer)
         fail("matrix and narrow integer types require local, workgroup, or buffer storage");
+      if (variablePointers_) {
+        switch (t.storage) {
+          case spv::StorageClassStorageBuffer:
+            t.llvm = m_.ptrTy(i8_, 1);
+            break;
+          case spv::StorageClassWorkgroup:
+          case spv::StorageClassPrivate:
+          case spv::StorageClassFunction:
+          case spv::StorageClassInput:
+            if (Type* pointee = type(t.elem).llvm)
+              t.llvm = t.storage == spv::StorageClassWorkgroup ? m_.ptrTy(workgroupStorageType(pointee), 3)
+                                                               : m_.ptrTy(pointee, 0);
+            break;
+        }
+      }
       break;
     case spv::OpTypeFunction: break;
     case spv::OpTypeImage:
@@ -1089,7 +1118,10 @@ void Translator::declareConstant(const Inst& in) {
       break;
     case spv::OpConstantTrue: c = m_.constInt(i1_, 1); break;
     case spv::OpConstantFalse: c = m_.constInt(i1_, 0); break;
-    case spv::OpConstantNull: c = m_.constNull(t); break;
+    case spv::OpConstantNull:
+      c = m_.constNull(t);
+      if (type(ty).op == spv::OpTypePointer) varType_[id] = ty;
+      break;
     case spv::OpConstantCompositeReplicateEXT: {
       if (!isConstant(in.operand(2))) fail("replicated composite constant operand");
       const size_t elements = t->kind == Type::Struct ? t->elems.size() : t->n;
@@ -2122,8 +2154,20 @@ void Translator::translateFunction() {
   for (auto& [phi, in] : phis_) {
     for (unsigned w = 3; w + 1 < in.wc; w += 2) {
       if (in.w[w + 1] < labels_.size() && !labels_[in.w[w + 1]]) continue;
-      phi->ops.push_back(val(in.w[w]));
-      phi->bbs.push_back(block(in.w[w + 1]));
+      BasicBlock* predecessor = block(in.w[w + 1]);
+      Value* incoming;
+      if (phi->type->kind == Type::Pointer) {
+        Builder edge(m_, predecessor);
+        const size_t end = predecessor->insts.size();
+        if (!end) fail("empty pointer phi predecessor");
+        incoming = pointerValue(in.w[w], edge);
+        // Address arithmetic for a phi operand belongs before the predecessor's terminator.
+        std::rotate(predecessor->insts.begin() + end - 1, predecessor->insts.begin() + end, predecessor->insts.end());
+      } else {
+        incoming = val(in.w[w]);
+      }
+      phi->ops.push_back(incoming);
+      phi->bbs.push_back(predecessor);
     }
   }
 }
@@ -2137,11 +2181,95 @@ Value* Translator::addOffset(Value* offset, Value* add) {
   return b_->binop(Add, offset, add);
 }
 
+Value* Translator::byteAddress(const Pointer& p, Builder& builder) {
+  const bool zero = p.offset->vk == Value::Const && static_cast<Constant*>(p.offset)->bits == 0;
+  return zero ? p.ptr : builder.gep(i8_, p.ptr, {p.offset}, false);
+}
+
 Value* Translator::bufferAddress(const Pointer& p, Type* elem) {
-  Value* addr = p.ptr;
-  bool zero = p.offset->vk == Value::Const && static_cast<Constant*>(p.offset)->bits == 0;
-  if (!zero) addr = b_->gep(i8_, addr, {p.offset}, false);
-  return b_->cast(BitCast, addr, m_.ptrTy(elem, p.addrSpace));
+  return b_->cast(BitCast, byteAddress(p, *b_), m_.ptrTy(elem, p.addrSpace));
+}
+
+Value* Translator::pointerValue(uint32_t id, Builder& builder, bool addressOnly) {
+  const auto& p = ptrs_.at(id);
+  const uint32_t pointerType = varType_.at(id);
+  if (pointerType == kNone) fail("expected a pointer value");
+  Type* t = llvmType(pointerType);
+  if (p.kind == Pointer::Buffer && p.addrSpace == 1) {
+    // An address is enough for a comparison. A pointer used for loads/stores also needs its layout.
+    if (!addressOnly && p.matrix.stride) {
+      const SType* pointee = &type(p.type);
+      while (pointee->op == spv::OpTypeArray || pointee->op == spv::OpTypeRuntimeArray)
+        pointee = &type(pointee->elem);
+      if (pointee->op == spv::OpTypeMatrix || (pointee->op == spv::OpTypeVector && p.vectorStride))
+        fail("variable buffer pointer with a strided matrix layout");
+    }
+    return byteAddress(p, builder);
+  }
+  if (p.kind == Pointer::Private && p.ptr->type == t) return p.ptr;
+  if (p.kind == Pointer::Invalid) return val(id);  // Null and undefined pointers.
+  fail("unsupported variable pointer address space");
+}
+
+Pointer Translator::pointerFromValue(const SType& t, Value* value) {
+  Pointer p;
+  p.type = t.elem;
+  p.ptr = value;
+  p.addrSpace = value->type->n;
+  if (t.storage == spv::StorageClassStorageBuffer) {
+    p.kind = Pointer::Buffer;
+    p.offset = m_.constInt(i64_, 0);
+  } else {
+    p.kind = Pointer::Private;
+  }
+  return p;
+}
+
+uint32_t Translator::pointerStride(uint32_t id) const {
+  const uint32_t typeId = varType_.at(id);
+  if (typeId == kNone) fail("expected a pointer with an element stride");
+  const uint32_t stride = decor_[typeId].stride;
+  // Older modules can omit ArrayStride on a pointer whose access chain already supplies it.
+  if (!stride && !ptrs_[id].elementStride) fail("buffer pointer without an element stride");
+  return stride ? stride : ptrs_[id].elementStride;
+}
+
+Pointer Translator::pointerAccessChain(const Inst& in) {
+  const uint32_t base = in.operand(2);
+  const uint32_t element = in.operand(3);
+  Pointer p = ptrs_[base];
+  if (p.kind == Pointer::Buffer && p.addrSpace == 1) {
+    if (!isConstant(element) || constU32(element) != 0) {
+      Value* index = b_->cast(SExt, val(element), i64_);
+      const auto stride = pointerStride(base);
+      p.offset = addOffset(p.offset, b_->binop(Mul, index, m_.constInt(i64_, stride)));
+      p.elementStride = stride;
+    }
+  } else if (p.kind == Pointer::Private && p.addrSpace == 3) {
+    p.ptr = b_->gep(p.ptr->type->elem, p.ptr, {val(element)}, false);
+  } else {
+    fail("OpPtrAccessChain requires a storage buffer or workgroup pointer");
+  }
+  return in.wc == 5 ? p : accessChain(p, in.w + 5, in.wc - 5);
+}
+
+Value* Translator::pointerDifference(const Inst& in) {
+  const uint32_t lhs = in.operand(2), rhs = in.operand(3);
+  Value* a = pointerValue(lhs, *b_, true);
+  Value* b = pointerValue(rhs, *b_, true);
+  if (a->type != b->type) fail("incompatible pointer types");
+  Value* stride;
+  if (a->type->n == 1) {
+    stride = m_.constInt(i64_, pointerStride(lhs));
+  } else if (a->type->n == 3) {
+    auto* next = m_.constGEP(a->type->elem, m_.constNull(a->type), {m_.constInt(i64_, 1)}, false);
+    stride = m_.constCast(PtrToInt, next, i64_);
+  } else {
+    fail("OpPtrDiff requires a storage buffer or workgroup pointer");
+  }
+  Value* bytes = b_->binop(Sub, b_->cast(PtrToInt, a, i64_), b_->cast(PtrToInt, b, i64_));
+  Value* elements = b_->binop(SDiv, bytes, stride);
+  return b_->cast(Trunc, elements, llvmType(in.operand(0)));
 }
 
 std::pair<Pointer, uint32_t> Translator::bufferElementLayout(Pointer p) {
@@ -2403,6 +2531,7 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
         off = addOffset(off, m_.constInt(i64_, md.offset[m]));
         r.matrix = md.matrices.at(m);
         r.vectorStride = 0;
+        r.elementStride = 0;
         t = st.members.at(m);
         continue;
       }
@@ -2418,6 +2547,7 @@ Pointer Translator::accessChain(const Pointer& base, const uint32_t* idx, unsign
       }
       else fail("access chain into type op " + std::to_string(st.op));
       if (!stride) fail("array without ArrayStride");
+      r.elementStride = stride;
       if (isConstant(idx[k])) {
         off = addOffset(off, m_.constInt(i64_, int64_t(constU32(idx[k])) * stride));
       } else {
@@ -2697,7 +2827,18 @@ Value* Translator::scalarCast(CastOpc opc, Value* v, Type* to) { return b_->cast
 
 void Translator::translate(const Inst& in) {
   auto res = [&]() { return in.operand(1); };
-  auto set = [&](Value* v) { vals_[in.operand(1)] = v; };
+  auto setPointer = [&](Pointer p) {
+    ptrs_[res()] = p;
+    varType_[res()] = in.operand(0);
+  };
+  auto set = [&](Value* v) {
+    vals_[res()] = v;
+    const auto& t = type(in.operand(0));
+    if (t.op == spv::OpTypePointer) {
+      if (v->type != t.llvm) fail("incompatible pointer value type");
+      setPointer(pointerFromValue(t, v));
+    }
+  };
   auto op = [&](unsigned i) { return val(in.operand(i)); };
   auto rt = [&]() { return llvmType(in.operand(0)); };
   auto bin = [&](BinOpc opc) { set(b_->binop(opc, op(2), op(3))); };
@@ -2741,7 +2882,8 @@ void Translator::translate(const Inst& in) {
     }
     case spv::OpStore: {
       const bool isVolatile = hasVolatileAccess(in, 3, "OpStore");
-      store(ptrs_[in.operand(0)], op(1), isVolatile);
+      const uint32_t object = in.operand(1);
+      store(ptrs_[in.operand(0)], varType_[object] == kNone ? op(1) : pointerValue(object, *b_), isVolatile);
       break;
     }
     case spv::OpArrayLength:
@@ -2768,13 +2910,38 @@ void Translator::translate(const Inst& in) {
     }
     case spv::OpAccessChain:
     case spv::OpInBoundsAccessChain:
-      ptrs_[res()] = accessChain(ptrs_[in.operand(2)], in.w + 4, in.wc - 4u);
+      setPointer(accessChain(ptrs_[in.operand(2)], in.w + 4, in.wc - 4u));
+      break;
+    case spv::OpPtrAccessChain:
+      setPointer(pointerAccessChain(in));
+      break;
+    case spv::OpPtrEqual:
+    case spv::OpPtrNotEqual: {
+      Value* lhs = pointerValue(in.operand(2), *b_, true);
+      Value* rhs = pointerValue(in.operand(3), *b_, true);
+      if (lhs->type != rhs->type) fail("incompatible pointer types");
+      set(b_->icmp(in.op == spv::OpPtrEqual ? I_EQ : I_NE, lhs, rhs));
+      break;
+    }
+    case spv::OpPtrDiff:
+      set(pointerDifference(in));
       break;
     case spv::OpCopyLogical:
-    case spv::OpCopyObject:
-      if (ptrs_[in.operand(2)].kind != Pointer::Invalid) ptrs_[res()] = ptrs_[in.operand(2)];
-      else set(op(2));
+    case spv::OpCopyObject: {
+      const uint32_t source = in.operand(2);
+      if (ptrs_[source].kind != Pointer::Invalid) {
+        setPointer(ptrs_[source]);
+      } else if (auto sampled = sampledImages_.find(source); sampled != sampledImages_.end()) {
+        sampledImages_[res()] = sampled->second;
+        sampledImageType_[res()] = sampledImageType_.at(source);
+      } else {
+        if (auto image = loadedImageType_.find(source); image != loadedImageType_.end())
+          loadedImageType_[res()] = image->second;
+        if (sampleIdLoads_.count(source)) sampleIdLoads_.insert(res());
+        set(op(2));
+      }
       break;
+    }
 
     // ---- composites
     case spv::OpCompositeExtract: {
@@ -3110,7 +3277,16 @@ void Translator::translate(const Inst& in) {
     case spv::OpIsNan: set(b_->fcmp(F_UNO, op(2), op(2))); break;
     case spv::OpAny: reduce(Or); break;
     case spv::OpAll: reduce(And); break;
-    case spv::OpSelect: set(b_->select(op(2), op(3), op(4))); break;
+    case spv::OpSelect:
+      if (type(in.operand(0)).op == spv::OpTypePointer) {
+        Value* a = pointerValue(in.operand(3), *b_);
+        Value* b = pointerValue(in.operand(4), *b_);
+        if (a->type != rt() || b->type != rt()) fail("incompatible pointer types");
+        set(b_->select(op(2), a, b));
+      } else {
+        set(b_->select(op(2), op(3), op(4)));
+      }
+      break;
 
     // ---- derivatives
     case spv::OpFwidth: {
@@ -3332,7 +3508,7 @@ void Translator::translate(const Inst& in) {
         const uint32_t semantics = constU32(in.operand(1));
         if (scope == spv::ScopeDevice || scope == spv::ScopeWorkgroup) {
           // With only invocation-private data, the barrier has no memory accesses to order between invocations.
-          if (logicalGLSL450_ && resourceFreeFences_ &&
+          if (logicalGLSL450_ && resourceFreeFences_ && !variablePointers_ &&
               (semantics & spv::MemorySemanticsAcquireReleaseMask) &&
               !(semantics & ~kGLSLFenceSemantics))
             break;
