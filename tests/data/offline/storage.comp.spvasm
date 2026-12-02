@@ -1,0 +1,63 @@
+; Read both signed and unsigned 8-bit texels and write a 32-bit storage image across two array slices.
+OpCapability Shader
+OpCapability StorageImageExtendedFormats
+OpCapability ImageQuery
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %signed_image %unsigned_image %output_image
+OpExecutionMode %main LocalSize 4 2 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %signed_image DescriptorSet 0
+OpDecorate %signed_image Binding 2
+OpDecorate %signed_image NonWritable
+OpDecorate %unsigned_image DescriptorSet 1
+OpDecorate %unsigned_image Binding 3
+OpDecorate %unsigned_image NonWritable
+OpDecorate %output_image DescriptorSet 0
+OpDecorate %output_image Binding 9
+OpDecorate %output_image NonReadable
+%void = OpTypeVoid
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%int3 = OpTypeVector %int 3
+%int4 = OpTypeVector %int 4
+%uint3 = OpTypeVector %uint 3
+%uint4 = OpTypeVector %uint 4
+%zero = OpConstant %uint 0
+%bias = OpConstant %int 128
+%shift = OpConstant %uint 8
+%si = OpTypeImage %int 2D 0 1 0 2 R8i
+%ui = OpTypeImage %uint 2D 0 1 0 2 R8ui
+%oi = OpTypeImage %uint 2D 0 1 0 2 R32ui
+%input_ptr = OpTypePointer Input %uint3
+%si_ptr = OpTypePointer UniformConstant %si
+%ui_ptr = OpTypePointer UniformConstant %ui
+%oi_ptr = OpTypePointer UniformConstant %oi
+%fn = OpTypeFunction %void
+%gid = OpVariable %input_ptr Input
+%signed_image = OpVariable %si_ptr UniformConstant
+%unsigned_image = OpVariable %ui_ptr UniformConstant
+%output_image = OpVariable %oi_ptr UniformConstant
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%coord = OpLoad %uint3 %gid
+%coords = OpBitcast %int3 %coord
+%s = OpLoad %si %signed_image
+%u = OpLoad %ui %unsigned_image
+%d = OpLoad %oi %output_image
+%a = OpImageRead %int4 %s %coords SignExtend
+%b = OpImageRead %uint4 %u %coords ZeroExtend
+%ar = OpCompositeExtract %int %a 0
+%br = OpCompositeExtract %uint %b 0
+%ab = OpIAdd %int %ar %bias
+%aub = OpBitcast %uint %ab
+%ah = OpShiftLeftLogical %uint %aub %shift
+%dims = OpImageQuerySize %uint3 %s
+%layers = OpCompositeExtract %uint %dims 2
+%sz = OpShiftLeftLogical %uint %layers %shift
+%sz2 = OpShiftLeftLogical %uint %sz %shift
+%ab_packed = OpBitwiseOr %uint %ah %br
+%packed = OpBitwiseOr %uint %sz2 %ab_packed
+%texel = OpCompositeConstruct %uint4 %packed %zero %zero %zero
+OpImageWrite %d %coords %texel ZeroExtend
+OpReturn
+OpFunctionEnd

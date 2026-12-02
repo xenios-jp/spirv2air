@@ -172,6 +172,7 @@ struct Decorations {
   uint32_t attachment = kNone, colorIndex = 0;
   bool invariant = false, centroid = false, flat = false, noperspective = false, sample = false;
   bool bufferBlock = false, nonWritable = false;  // BufferBlock on a struct type; NonWritable on a variable
+  bool nonReadable = false;
   bool noContraction = false;
   bool explicitMathMode = false;
   bool unsupportedFPRounding = false;
@@ -208,7 +209,8 @@ struct Pointer {
   Value* fcIndex = nullptr;
 };
 
-enum class AttrClass { Pure, Bits, Texture, TextureRead, TextureWrite, Derivative, Discard, Atomic, Barrier };
+enum class AttrClass { Pure, Bits, Texture, TextureRead, TextureWrite, TextureFence, Derivative, Discard, Atomic, Barrier, Count };
+enum class ImageAccess { Read = 1, Write = 2, ReadWrite = 3 };
 
 class Translator {
  public:
@@ -244,6 +246,8 @@ class Translator {
   void buildSignature();
   void buildComputeSignature();
   const char* subgroupInput(uint32_t builtin) const;
+  void collectDirectTextures();
+  bool sameDescriptor(uint32_t lhs, uint32_t rhs) const;
   void addDirectResourceArg(uint32_t var);
   void addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpace, bool readOnly);
   void initDirectBuffer(Pointer& pointer, uint32_t var);
@@ -322,7 +326,8 @@ class Translator {
   Value* packNormalized(const char* name, Value* x);
   Value* sample(const Inst& in);
   Value* fetch(const Inst& in);
-  void imageWrite(const Inst& in);
+  ImageAccess storageImageAccess(unsigned slot) const;
+  Value* storageImageIO(const Inst& in);
   Value* atomic(const Inst& in);
   Value* atomicExtra(const Inst& in);
   Value* imageQuery(const Inst& in);
@@ -373,11 +378,13 @@ class Translator {
   std::vector<std::pair<Instruction*, Inst>> phis_;
   std::unordered_map<std::string, Function*> decls_;
   std::vector<std::pair<const char*, Function*>> fastDecls_;  // fast()'s callee per op literal
-  const AttrList* classAttrs_[9] = {};  // declare()'s attribute list per AttrClass, built on first use
+  const AttrList* classAttrs_[unsigned(AttrClass::Count)] = {};  // declare()'s attribute list per AttrClass, built on first use
   std::map<uint32_t, std::pair<Value*, Value*>> sampledImages_;  // id -> (texture, sampler)
   std::map<uint32_t, uint32_t> sampledImageType_;                 // id -> SPIR-V image type
   std::map<uint32_t, uint32_t> attachmentArgs_;  // input attachment variable -> AIR argument
   std::set<uint32_t> sampleIdLoads_;
+  std::map<uint32_t, unsigned> storageImageUse_;
+  std::map<Value*, ImageAccess> storageAccessOfHandle_;
   std::map<uint32_t, uint32_t> loadedImageType_;                  // compute: id of a loaded image -> its type
 
   spv::ExecutionModel model_ = spv::ExecutionModelMax;
@@ -428,6 +435,12 @@ class Translator {
     unsigned arg = 0;
   };
   std::array<DirectBuffer, kBufferSlots> directBuffers_{};
+  struct DirectTexture {
+    uint32_t variable;
+    unsigned storageUse = 0;
+    int arg = -1;
+  };
+  std::map<unsigned, DirectTexture> directTextures_;
   std::vector<Type*> argTypes_;
   std::vector<std::vector<Metadata*>> argMD_;
   std::vector<Output> outputs_;
@@ -607,6 +620,10 @@ void Translator::decode() {
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
             c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
+            c != spv::CapabilityStorageImageExtendedFormats &&
+            c != spv::CapabilityStorageImageReadWithoutFormat &&
+            c != spv::CapabilityStorageImageWriteWithoutFormat &&
+            c != spv::CapabilityStorageImageMultisample &&
             c != spv::CapabilityUniformBufferArrayDynamicIndexing &&
             c != spv::CapabilityStorageBufferArrayDynamicIndexing &&
             c != spv::CapabilityVulkanMemoryModel &&
@@ -746,8 +763,10 @@ void Translator::decode() {
             break;
           case spv::DecorationAliased: case spv::DecorationRestrict: break;
           case spv::DecorationCoherent: break;  // device atomics are coherent already (the ZPD counter)
-          case spv::DecorationBlock:
           case spv::DecorationNonReadable:
+            d.nonReadable = true;
+            break;
+          case spv::DecorationBlock:
           case spv::DecorationNoContraction:  // no `contract` flag is ever set; NoContraction only blocks the fmuladd below
             d.noContraction = true;
             break;
@@ -830,6 +849,9 @@ void Translator::decode() {
       case spv::OpLabel:
         if (in.operand(0) < bound) labels_[in.operand(0)] = true;
         break;
+      case spv::OpLoad:
+        if (type(in.operand(0)).op != spv::OpTypeImage) break;
+        [[fallthrough]];
       case spv::OpCopyObject:
       case spv::OpCopyLogical:
       case spv::OpAccessChain:
@@ -837,6 +859,13 @@ void Translator::decode() {
       case spv::OpPtrAccessChain: {
         uint32_t base = in.operand(2);
         root[in.operand(1)] = root[base] != kNone ? root[base] : base;
+        break;
+      }
+      case spv::OpImageRead:
+      case spv::OpImageWrite: {
+        const uint32_t id = in.operand(in.op == spv::OpImageWrite ? 0 : 2);
+        const uint32_t variable = root[id] != kNone ? root[id] : id;
+        storageImageUse_[variable] |= unsigned(in.op == spv::OpImageWrite ? ImageAccess::Write : ImageAccess::Read);
         break;
       }
       case spv::OpCopyMemory:
@@ -1076,13 +1105,14 @@ void Translator::declareType(const Inst& in) {
       t.dim = spv::Dim(in.operand(2));
       t.arrayed = in.operand(4) != 0;
       if (directBindings()) {
-        // Sampled 2D images (fetched with OpImageFetch) and 2D/2DArray storage images (written with OpImageWrite).
+        // Direct bindings support sampled 2D images and 2D/2D-array storage images.
         t.multisampled = in.operand(5) != 0;
         uint32_t sampled = in.operand(6);
         if (sampled == 1) {
           if (t.dim != spv::Dim2D || t.arrayed) fail("direct-binding sampled image other than 2D");
         } else if (sampled == 2) {
-          if (t.dim != spv::Dim2D || t.multisampled) fail("storage image other than non-multisampled 2D/2DArray");
+          if (t.dim != spv::Dim2D || (t.multisampled && t.arrayed))
+            fail("storage image other than 2D, 2D array, or multisampled 2D");
           t.storageImage = true;
         } else {
           fail("direct-binding image sampled=" + std::to_string(sampled));
@@ -1152,6 +1182,7 @@ unsigned Translator::addArg(Type* t, std::vector<Metadata*> md) {
 
 
 void Translator::buildSignature() {
+  if (directBindings()) collectDirectTextures();
   if (compute()) return buildComputeSignature();
   auto S = [&](const std::string& s) { return m_.mdString(s); };
   auto I = [&](int64_t v) { return m_.mdValue(m_.constInt(i32_, v)); };
@@ -1569,6 +1600,35 @@ const ResourceBinding& Translator::binding(uint32_t var) const {
   fail("no binding for descriptor set " + std::to_string(d.set) + " binding " + std::to_string(d.binding));
 }
 
+bool Translator::sameDescriptor(uint32_t lhs, uint32_t rhs) const {
+  const auto& a = decor_[lhs];
+  const auto& b = decor_[rhs];
+  return a.set != kNone && a.set == b.set && a.binding != kNone && a.binding == b.binding;
+}
+
+void Translator::collectDirectTextures() {
+  for (uint32_t var : globals_) {
+    const auto& pointer = type(varType_[var]);
+    if (pointer.storage != spv::StorageClassUniformConstant) continue;
+    const auto& image = type(pointer.elem);
+    if (image.op != spv::OpTypeImage) continue;
+    const unsigned slot = binding(var).texture;
+    auto [entry, inserted] = directTextures_.try_emplace(slot, DirectTexture{var});
+    auto& texture = entry->second;
+    if (!inserted && (!sameDescriptor(texture.variable, var) ||
+                      type(varType_[texture.variable]).elem != pointer.elem))
+      fail("incompatible descriptors share a Metal texture slot");
+    if (!image.storageImage) continue;
+    auto use = storageImageUse_.find(var);
+    if (use == storageImageUse_.end()) continue;
+    const auto& d = decor_[var];
+    if ((d.nonReadable && (use->second & unsigned(ImageAccess::Read))) ||
+        (d.nonWritable && (use->second & unsigned(ImageAccess::Write))))
+      fail("storage image operation conflicts with access qualifiers");
+    texture.storageUse |= use->second;
+  }
+}
+
 void Translator::addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpace, bool readOnly) {
   const auto& resource = type(type(varType_[var]).elem);
   const bool array = resource.op == spv::OpTypeArray;
@@ -1586,10 +1646,7 @@ void Translator::addDirectBuffer(uint32_t var, unsigned index, unsigned addrSpac
     const unsigned slot = index + i;
     auto& existing = directBuffers_[slot];
     if (existing.variable) {
-      const auto& a = decor_[existing.variable];
-      const auto& b = decor_[var];
-      if (a.set == kNone || a.binding == kNone || a.set != b.set || a.binding != b.binding ||
-          argTypes_[existing.arg]->n != addrSpace)
+      if (!sameDescriptor(existing.variable, var) || argTypes_[existing.arg]->n != addrSpace)
         fail("incompatible descriptors share a Metal buffer slot");
       if (!readOnly) argMD_[existing.arg][4] = S("air.read_write");
       continue;
@@ -1658,14 +1715,22 @@ void Translator::addDirectResourceArg(uint32_t var) {
       const SType& texel = type(image.elem);
       std::string component = texel.op == spv::OpTypeFloat ? "float" : texel.isSigned ? "int" : "uint";
       unsigned index = binding(var).texture;
+      auto& texture = directTextures_.at(index);
+      if (texture.arg >= 0) {
+        argOfInput_[var] = texture.arg;
+        break;
+      }
       const char* access;
       const char* prefix;
       Type* texTy = nullptr;
       if (image.storageImage) {
-        access = "write";
-        prefix = image.arrayed ? "texture2d_array<" : "texture2d<";
-        Type*& slot = image.arrayed ? tex2dArray_ : tex2d_;
-        if (!slot) slot = m_.structTy(image.arrayed ? "struct._texture_2d_array_t" : "struct._texture_2d_t");
+        const ImageAccess imageAccess = storageImageAccess(index);
+        access = imageAccess == ImageAccess::Read ? "read"
+                 : imageAccess == ImageAccess::Write ? "write" : "read_write";
+        prefix = image.multisampled ? "texture2d_ms<" : image.arrayed ? "texture2d_array<" : "texture2d<";
+        Type*& slot = image.multisampled ? tex2dMs_ : image.arrayed ? tex2dArray_ : tex2d_;
+        if (!slot) slot = m_.structTy(image.multisampled ? "struct._texture_2d_ms_t"
+                                     : image.arrayed ? "struct._texture_2d_array_t" : "struct._texture_2d_t");
         texTy = slot;
       } else {
         // A multisampled texture can only be declared read; a plain one is sampled-image access.
@@ -1675,11 +1740,12 @@ void Translator::addDirectResourceArg(uint32_t var) {
         if (!slot) slot = m_.structTy(image.multisampled ? "struct._texture_2d_ms_t" : "struct._texture_2d_t");
         texTy = slot;
       }
-      argOfInput_[var] = int(addArg(
+      texture.arg = int(addArg(
           m_.ptrTy(texTy, 1),
           {S("air.texture"), S("air.location_index"), I(index), I(1), S(std::string("air.") + access),
            S("air.arg_type_name"), S(std::string(prefix) + component + ", " + access + ">"),
            S("air.arg_name"), S("texture" + std::to_string(index))}));
+      argOfInput_[var] = texture.arg;
       break;
     }
     default:
@@ -2700,9 +2766,11 @@ Function* Translator::declare(const std::string& name, Type* ret, const std::vec
         a = {Attr::get("convergent"), Attr::get("mustprogress"), Attr::get("nounwind"), Attr::get("willreturn")};
         break;
       case AttrClass::Discard:
+      case AttrClass::TextureFence:
       case AttrClass::Atomic:
         a = {Attr::get("mustprogress"), Attr::get("nounwind"), Attr::get("willreturn")};
         break;
+      case AttrClass::Count: fail("invalid AIR intrinsic attributes");
     }
     list = m_.attrList(a);
   }
@@ -2873,9 +2941,15 @@ void Translator::translate(const Inst& in) {
     // ---- memory
     case spv::OpLoad: {
       const bool isVolatile = hasVolatileAccess(in, 4, "OpLoad");
-      set(load(ptrs_[in.operand(2)], isVolatile));
-      if (ptrs_[in.operand(2)].kind == Pointer::Resource || ptrs_[in.operand(2)].kind == Pointer::Attachment)
-        loadedImageType_[res()] = ptrs_[in.operand(2)].type;
+      const Pointer& pointer = ptrs_[in.operand(2)];
+      Value* value = load(pointer, isVolatile);
+      set(value);
+      if (pointer.kind == Pointer::Resource || pointer.kind == Pointer::Attachment) {
+        loadedImageType_[res()] = pointer.type;
+        const auto& image = type(pointer.type);
+        if (image.storageImage)
+          storageAccessOfHandle_[value] = storageImageAccess(binding(pointer.variable).texture);
+      }
       if (ptrs_[in.operand(2)].variable != kNone &&
           decor_[ptrs_[in.operand(2)].variable].builtin == spv::BuiltInSampleId) sampleIdLoads_.insert(res());
       break;
@@ -3477,6 +3551,10 @@ void Translator::translate(const Inst& in) {
       break;
     case spv::OpImageRead: {
       auto image = loadedImageType_.find(in.operand(2));
+      if (image != loadedImageType_.end() && type(image->second).storageImage) {
+        set(storageImageIO(in));
+        break;
+      }
       if (image == loadedImageType_.end() || type(image->second).dim != spv::DimSubpassData)
         fail("OpImageRead requires a framebuffer input attachment");
       if (rt() != m_.vecTy(f32_, 4)) fail("input attachment read must return float4");
@@ -3499,7 +3577,7 @@ void Translator::translate(const Inst& in) {
       set(fetch(in));
       break;
     case spv::OpImageWrite:
-      imageWrite(in);
+      storageImageIO(in);
       break;
     case spv::OpMemoryBarrier: {
       if (in.w == redundantEntryFence_) break;
@@ -4233,9 +4311,9 @@ Value* Translator::imageQuery(const Inst& in) {
   if (it == loadedImageType_.end()) fail("query from something other than an image");
   const SType& image = type(it->second);
   std::string suffix;
-  if (compute()) {
-    if (image.dim != spv::Dim2D || image.arrayed) fail("compute image query dimension");
-    suffix = image.multisampled ? "texture_2d_ms" : "texture_2d";
+  if (directBindings()) {
+    if (image.dim != spv::Dim2D) fail("direct image query dimension");
+    suffix = image.multisampled ? "texture_2d_ms" : image.arrayed ? "texture_2d_array" : "texture_2d";
   } else {
     if (image.multisampled) fail("multisampled graphics image query");
     if (image.dim == spv::Dim2D)
@@ -4445,48 +4523,94 @@ Value* Translator::fetch(const Inst& in) {
   return b_->extractValue(r, {0});
 }
 
-// OpImageWrite to a 2D or 2DArray storage image: texture.write(texel, coordinate[, array_index]).
-void Translator::imageWrite(const Inst& in) {
-  if (!directBindings()) fail("OpImageWrite requires direct bindings");
-  if (in.wc > 4 && in.operand(3) != 0) fail("OpImageWrite image operands");
-  auto it = loadedImageType_.find(in.operand(0));
-  if (it == loadedImageType_.end()) fail("image write to something other than a loaded image variable");
-  const SType& image = type(it->second);
-  if (!image.storageImage || image.dim != spv::Dim2D) fail("OpImageWrite on non-2D storage image");
+ImageAccess Translator::storageImageAccess(unsigned slot) const {
+  const auto& texture = directTextures_.at(slot);
+  if (type(type(varType_[texture.variable]).elem).multisampled) return ImageAccess::Read;
+  if (texture.storageUse) return static_cast<ImageAccess>(texture.storageUse);
+  return decor_[texture.variable].nonWritable ? ImageAccess::Read : ImageAccess::Write;
+}
+
+Value* Translator::storageImageIO(const Inst& in) {
+  if (!directBindings()) fail("storage images require direct bindings");
+  const bool write = in.op == spv::OpImageWrite;
+  const unsigned base = write ? 0 : 2;
+  const uint32_t imageId = in.operand(base);
+  auto imageType = loadedImageType_.find(imageId);
+  if (imageType == loadedImageType_.end() || !type(imageType->second).storageImage)
+    fail("storage image operation requires a storage image");
+  const SType& image = type(imageType->second);
+  if (image.multisampled && write) fail("multisampled storage image writes are unsupported");
+
+  Value* handle = val(imageId);
+  const auto access = storageAccessOfHandle_.at(handle);
+  if (!(unsigned(access) & unsigned(write ? ImageAccess::Write : ImageAccess::Read)))
+    fail("storage image operation conflicts with access qualifiers");
+
+  const unsigned maskWord = write ? 4 : 5;
+  const uint32_t mask = in.wc > maskWord ? in.w[maskWord] : 0;
   const SType& texelType = type(image.elem);
-  bool isFloat = texelType.op == spv::OpTypeFloat;
-  Type* elem = isFloat ? f32_ : i32_;
-  Type* vec4 = m_.vecTy(elem, 4);
-  Value* coord = val(in.operand(1));
-  Value* texel = val(in.operand(2));
-  if (texel->type != vec4) {
-    Value* padded = m_.constNull(vec4);
-    if (texel->type == elem) {
-      padded = b_->insertElement(padded, texel, cint(0));
-    } else if (texel->type->kind == Type::Vector && texel->type->elem == elem && texel->type->n < 4) {
-      for (unsigned c = 0; c < texel->type->n; ++c)
-        padded = b_->insertElement(padded, b_->extractElement(texel, cint(c)), cint(c));
-    } else {
-      fail("OpImageWrite texel type does not match image");
+  const bool floating = texelType.op == spv::OpTypeFloat;
+  unsigned supported = spv::ImageOperandsNontemporalMask;
+  if (image.multisampled) supported |= spv::ImageOperandsSampleMask;
+  if (!floating) supported |= texelType.isSigned ? spv::ImageOperandsSignExtendMask
+                                                : spv::ImageOperandsZeroExtendMask;
+  if (mask & ~supported) fail("unsupported storage image operands");
+  if (image.multisampled && (!(mask & spv::ImageOperandsSampleMask) || in.wc != maskWord + 2))
+    fail("multisampled storage image reads require one sample index");
+
+  Value* coordinate = val(in.operand(base + 1));
+  if (coordinate->type->kind != Type::Vector || coordinate->type->elem != i32_ ||
+      coordinate->type->n < (image.arrayed ? 3u : 2u))
+    fail("storage image coordinate type");
+  Type* xyType = m_.vecTy(i32_, 2);
+  Value* xy = coordinate;
+  if (coordinate->type != xyType) {
+    Constant* lanes = m_.constAggregate(xyType, {m_.constInt(i32_, 0), m_.constInt(i32_, 1)});
+    xy = b_->shuffleVector(coordinate, coordinate, lanes);
+  }
+  ValueList args{handle, xy};
+  if (image.arrayed) args.push_back(b_->extractElement(coordinate, cint(2)));
+
+  Type* scalar = floating ? f32_ : i32_;
+  Type* vec4 = m_.vecTy(scalar, 4);
+  const std::string dim = image.multisampled ? "2d_ms" : image.arrayed ? "2d_array" : "2d";
+  const char* suffix = floating ? ".v4f32" : texelType.isSigned ? ".s.v4i32" : ".u.v4i32";
+  if (write) {
+    Value* texel = val(in.operand(base + 2));
+    if (texel->type != vec4) {
+      const bool vector = texel->type->kind == Type::Vector;
+      const unsigned lanes = vector ? texel->type->n : 1;
+      if ((vector ? texel->type->elem : texel->type) != scalar || lanes > 4)
+        fail("OpImageWrite texel type does not match image");
+      Value* padded = m_.constNull(vec4);
+      for (unsigned i = 0; i < lanes; ++i)
+        padded = b_->insertElement(padded, vector ? b_->extractElement(texel, cint(i)) : texel, cint(i));
+      texel = padded;
     }
-    texel = padded;
+    args.push_back(texel);
   }
-  std::string name = std::string("air.write_texture_2d") + (image.arrayed ? "_array" : "") + "." +
-                     (isFloat              ? ""
-                      : texelType.isSigned ? "s."
-                                           : "u.") +
-                     (isFloat ? "v4f32" : "v4i32");
-  // The last two immediates are lod (0) and the texture's declared access (write = 2).
-  if (image.arrayed) {
-    if (coord->type != m_.vecTy(i32_, 3)) fail("OpImageWrite 2DArray coordinate must be int3/uint3");
-    Constant* xyMask = m_.constAggregate(m_.vecTy(i32_, 2), {m_.constInt(i32_, 0), m_.constInt(i32_, 1)});
-    Value* xy = b_->shuffleVector(coord, coord, xyMask);
-    Value* slice = b_->extractElement(coord, cint(2));
-    intrinsic(name, m_.voidTy(), {val(in.operand(0)), xy, slice, texel, cint(0), cint(2)}, AttrClass::TextureWrite);
-  } else {
-    if (coord->type != m_.vecTy(i32_, 2)) fail("OpImageWrite 2D coordinate must be int2/uint2");
-    intrinsic(name, m_.voidTy(), {val(in.operand(0)), coord, texel, cint(0), cint(2)}, AttrClass::TextureWrite);
+  args.push_back(image.multisampled ? val(in.w[maskWord + 1]) : cint(0));
+  args.push_back(cint(unsigned(access)));
+
+  if (write) {
+    intrinsic("air.write_texture_" + dim + suffix, m_.voidTy(), args, AttrClass::TextureWrite);
+    // Publish this write before subsequent reads of the read-write texture by this thread.
+    if (access == ImageAccess::ReadWrite)
+      intrinsic("air.fence_texture_" + dim, m_.voidTy(), {handle}, AttrClass::TextureFence);
+    return nullptr;
   }
+
+  Type* result = llvmType(in.operand(0));
+  if (result != scalar && (result->kind != Type::Vector || result->elem != scalar || result->n > 4))
+    fail("OpImageRead result type does not match image");
+  Value* texel = b_->extractValue(
+      intrinsic("air.read_texture_" + dim + suffix, m_.literalStructTy({vec4, i8_}), args, AttrClass::TextureRead),
+      {0});
+  if (result == vec4) return texel;
+  if (result == scalar) return b_->extractElement(texel, cint(0));
+  std::vector<Constant*> lanes;
+  for (unsigned i = 0; i < result->n; ++i) lanes.push_back(m_.constInt(i32_, i));
+  return b_->shuffleVector(texel, texel, m_.constAggregate(m_.vecTy(i32_, result->n), lanes));
 }
 
 // The array layer of an image sample: SPIR-V (and Vulkan) take clamp(RoundEven(coordinate), 0, layers - 1). rint is the

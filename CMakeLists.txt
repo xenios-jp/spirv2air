@@ -170,6 +170,11 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(workgroup_types compute/workgroup_types.comp.spvasm vulkan1.3)
   assemble(offline_scalar_layout offline/scalar_layout.comp.spvasm vulkan1.3)
   assemble(buffer_copy offline/buffer_copy.comp.spvasm vulkan1.3)
+  assemble(offline_storage offline/storage.comp.spvasm vulkan1.3)
+  assemble(offline_formatless_storage offline/formatless_storage.comp.spvasm vulkan1.1)
+  assemble(offline_storage_alias offline/storage_alias.comp.spvasm vulkan1.1)
+  assemble(offline_storage_multisample offline/storage_multisample.comp.spvasm vulkan1.1)
+  assemble(offline_storage_multisample_write offline/storage_multisample_write.comp.spvasm vulkan1.1)
   assemble(offline_aggregate offline/aggregate.comp.spvasm vulkan1.3)
   assemble(offline_storage_buffer_array offline/storage_buffer_array.comp.spvasm vulkan1.3)
   assemble(offline_descriptor_alias offline/descriptor_alias.comp.spvasm vulkan1.3)
@@ -209,7 +214,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
-                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${buffer_copy_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
+                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${buffer_copy_SPV} ${offline_storage_SPV} ${offline_storage_alias_SPV} ${offline_formatless_storage_SPV} ${offline_storage_multisample_SPV} ${offline_storage_multisample_write_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
                                    ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${offline_variable_pointers_SPV} ${array_length_full_slots_SPV} ${vulkan_local_fence_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
                                    ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
@@ -367,6 +372,24 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME cpu_variable_pointers COMMAND spirv2air_cli ${offline_variable_pointers_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/variable-pointers.metallib --buffer 0:0:0 --buffer 0:1:1 --buffer 0:2:2)
     set_tests_properties(cpu_variable_pointers PROPERTIES LABELS CPU)
+    add_test(NAME cpu_storage_textures COMMAND spirv2air_cli ${offline_storage_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/storage-textures.metallib --texture 0:2:4 --texture 1:3:1 --texture 0:9:5)
+    add_test(NAME cpu_formatless_storage COMMAND spirv2air_cli ${offline_formatless_storage_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/formatless-storage.metallib --texture 0:0:0 --texture 0:1:1)
+    add_test(NAME cpu_reject_multisampled_storage_write COMMAND ${CMAKE_COMMAND}
+      -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_storage_multisample_write_SPV}
+      "-DARGS=--texture;0:0:0" "-DREJECT_MESSAGE=multisampled storage image writes are unsupported"
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-multisampled-storage-write
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+    set_tests_properties(cpu_storage_textures cpu_formatless_storage cpu_reject_multisampled_storage_write PROPERTIES LABELS CPU)
+    add_test(NAME cpu_storage_alias COMMAND spirv2air_cli ${offline_storage_alias_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/storage-alias.metallib --texture 0:0:0 --texture 0:1:1)
+    add_test(NAME cpu_reject_storage_texture_slot_collision COMMAND ${CMAKE_COMMAND}
+      -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_storage_alias_SPV}
+      "-DARGS=--texture;0:0:0;--texture;0:1:0" "-DREJECT_MESSAGE=incompatible descriptors share a Metal texture slot"
+      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-storage-texture-slot-collision
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+    set_tests_properties(cpu_storage_alias cpu_reject_storage_texture_slot_collision PROPERTIES LABELS CPU)
     add_test(NAME cpu_storage_buffer_array COMMAND spirv2air_cli ${offline_storage_buffer_array_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/storage-buffer-array.metallib --buffer 1:2:4)
     add_test(NAME cpu_uniform_buffer_array COMMAND spirv2air_cli ${offline_uniform_buffer_array_SPV}
@@ -495,6 +518,29 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-variable-pointers
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
       set_tests_properties(apple_tools_variable_pointers PROPERTIES LABELS CPU)
+      add_test(NAME apple_tools_storage_texture_access COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_formatless_storage_SPV}
+        "-DARGS=--texture;0:0:0;--texture;0:1:1"
+        "-DEXPECT=air.write_texture_2d.*air.fence_texture_2d.*air.read_texture_2d"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-storage-texture-access
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      add_test(NAME apple_tools_storage_multisample COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_storage_multisample_SPV}
+        "-DARGS=--texture;0:0:0;--buffer;0:1:0;--texture;0:2:1"
+        "-DEXPECT=air.read_texture_2d_ms.*air.get_num_samples_texture_2d_ms|air.get_num_samples_texture_2d_ms.*air.read_texture_2d_ms"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-storage-multisample
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_storage_texture_access apple_tools_storage_multisample PROPERTIES LABELS CPU)
+      add_test(NAME apple_tools_storage_alias COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_storage_alias_SPV}
+        "-DARGS=--texture;0:0:0;--texture;0:1:1"
+        "-DEXPECT=air.write_texture_2d.*air.fence_texture_2d.*air.read_texture_2d.*texture2d<float, read_write>"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-storage-alias
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_storage_alias PROPERTIES LABELS CPU)
       add_test(NAME apple_tools_array_length COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_array_length_SPV}
         "-DARGS=--buffer;0:1:2;--buffer;0:3:4"
@@ -629,9 +675,9 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME fold_gpu COMMAND fold_gpu)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
-             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
+             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${offline_storage_alias_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
-             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${buffer_copy_SPV} ${offline_variable_pointers_SPV})
+             ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${buffer_copy_SPV} ${offline_variable_pointers_SPV} ${offline_storage_SPV} ${offline_formatless_storage_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})
     add_test(NAME frag_gpu COMMAND frag_gpu ${sample_SPV} ${demote_SPV} ${fma_SPV} ${subgroup_fragment_builtins_SPV}
       ${sample_position_SPV} ${view_index_SPV} ${draw_parameters_SPV} ${offline_dual_source_SPV}

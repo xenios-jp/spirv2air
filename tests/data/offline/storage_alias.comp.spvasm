@@ -1,0 +1,58 @@
+; Read and write one storage texture through two views of the same binding.
+; The output records the texel read through the read-only view after the write.
+OpCapability Shader
+OpCapability StorageImageReadWithoutFormat
+OpCapability StorageImageWriteWithoutFormat
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %global_id
+OpExecutionMode %main LocalSize 4 4 1
+OpDecorate %global_id BuiltIn GlobalInvocationId
+OpDecorate %reader DescriptorSet 0
+OpDecorate %reader Binding 0
+OpDecorate %reader NonWritable
+OpDecorate %reader Aliased
+OpDecorate %reader Coherent
+OpDecorate %writer DescriptorSet 0
+OpDecorate %writer Binding 0
+OpDecorate %writer NonReadable
+OpDecorate %writer Aliased
+OpDecorate %writer Coherent
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 1
+OpDecorate %output NonReadable
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint2 = OpTypeVector %uint 2
+%uint3 = OpTypeVector %uint 3
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%image = OpTypeImage %float 2D 0 0 0 2 Unknown
+%image_ptr = OpTypePointer UniformConstant %image
+%input_ptr = OpTypePointer Input %uint3
+%reader = OpVariable %image_ptr UniformConstant
+%writer = OpVariable %image_ptr UniformConstant
+%output = OpVariable %image_ptr UniformConstant
+%global_id = OpVariable %input_ptr Input
+%zero = OpConstant %float 0
+%quarter = OpConstant %float 0.25
+%half = OpConstant %float 0.5
+%one = OpConstant %float 1
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %uint3 %global_id
+%coord = OpVectorShuffle %uint2 %id %id 0 1
+%src = OpLoad %image %reader
+%write_handle = OpLoad %image %writer
+%dst = OpLoad %image %output
+%pixel = OpImageRead %float4 %src %coord
+%r = OpCompositeExtract %float %pixel 0
+%next = OpFAdd %float %r %quarter
+%splat = OpCompositeConstruct %float4 %next %next %next %next
+OpImageWrite %write_handle %coord %splat
+%reread = OpImageRead %float4 %src %coord
+%reread_r = OpCompositeExtract %float %reread 0
+%color = OpCompositeConstruct %float4 %reread_r %half %zero %one
+OpImageWrite %dst %coord %color
+OpReturn
+OpFunctionEnd

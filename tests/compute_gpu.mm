@@ -1182,15 +1182,113 @@ bool testVariablePointers(const Context& c, const char* path) {
   return true;
 }
 
+id<MTLTexture> makeStorageTexture(const Context& c, MTLPixelFormat format, unsigned side,
+                                  unsigned layers, MTLTextureUsage usage) {
+  MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                 width:side height:side mipmapped:NO];
+  if (layers > 1) {
+    desc.textureType = MTLTextureType2DArray;
+    desc.arrayLength = layers;
+  }
+  desc.storageMode = MTLStorageModeShared;
+  desc.usage = usage;
+  return [c.device newTextureWithDescriptor:desc];
+}
+
+bool testStorageTextures(const Context& c, const char* path) {
+  const char* test = "integer storage textures";
+  spirv2air::Options options;
+  options.bindings = {{0, 2, 0, 4}, {1, 3, 0, 1}, {0, 9, 0, 5}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 8);
+  if (!pipeline) return false;
+
+  constexpr unsigned side = 4, area = side * side, layers = 2, count = layers * area;
+  id<MTLTexture> signedInput = makeStorageTexture(c, MTLPixelFormatR8Sint, side, layers, MTLTextureUsageShaderRead);
+  id<MTLTexture> unsignedInput = makeStorageTexture(c, MTLPixelFormatR8Uint, side, layers, MTLTextureUsageShaderRead);
+  id<MTLTexture> output = makeStorageTexture(c, MTLPixelFormatR32Uint, side, layers, MTLTextureUsageShaderWrite);
+  if (!signedInput || !unsignedInput || !output) return false;
+
+  std::array<int8_t, count> signedValues;
+  std::array<uint8_t, count> unsignedValues;
+  for (unsigned i = 0; i < count; ++i) {
+    signedValues[i] = static_cast<int8_t>(int((i * 53u) & 255u) - 128);
+    unsignedValues[i] = static_cast<uint8_t>(255u - i * 7u);
+  }
+  const MTLRegion region = MTLRegionMake2D(0, 0, side, side);
+  for (unsigned layer = 0; layer < layers; ++layer) {
+    [signedInput replaceRegion:region mipmapLevel:0 slice:layer withBytes:signedValues.data() + layer * area
+                   bytesPerRow:side bytesPerImage:area];
+    [unsignedInput replaceRegion:region mipmapLevel:0 slice:layer withBytes:unsignedValues.data() + layer * area
+                     bytesPerRow:side bytesPerImage:area];
+  }
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:signedInput atIndex:4];
+  [encoder setTexture:unsignedInput atIndex:1];
+  [encoder setTexture:output atIndex:5];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 2, layers) threadsPerThreadgroup:MTLSizeMake(4, 2, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  std::array<uint32_t, count> texels;
+  for (unsigned layer = 0; layer < layers; ++layer)
+    [output getBytes:texels.data() + layer * area bytesPerRow:side * sizeof(uint32_t)
+        bytesPerImage:area * sizeof(uint32_t) fromRegion:region mipmapLevel:0 slice:layer];
+  for (unsigned i = 0; i < count; ++i) {
+    const uint32_t expected = (layers << 16) | (uint32_t(signedValues[i] + 128) << 8) | unsignedValues[i];
+    check(texels[i] == expected, test, "packed channels", i, texels[i], expected);
+  }
+  return true;
+}
+
+bool testFormatlessStorage(const Context& c, const char* path, const char* test) {
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}};
+  constexpr unsigned side = 4, count = side * side;
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, count);
+  if (!pipeline) return false;
+  id<MTLTexture> inout = makeStorageTexture(c, MTLPixelFormatR32Float, side, 1,
+                                            MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+  id<MTLTexture> output = makeStorageTexture(c, MTLPixelFormatRGBA8Unorm, side, 1, MTLTextureUsageShaderWrite);
+  if (!inout || !output) return false;
+
+  std::array<float, count> initial;
+  for (unsigned i = 0; i < count; ++i) initial[i] = i / 64.0f;
+  const MTLRegion region = MTLRegionMake2D(0, 0, side, side);
+  [inout replaceRegion:region mipmapLevel:0 withBytes:initial.data() bytesPerRow:side * sizeof(float)];
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:inout atIndex:0];
+  [encoder setTexture:output atIndex:1];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  std::array<float, count> updated;
+  std::array<uint32_t, count> texels;
+  [inout getBytes:updated.data() bytesPerRow:side * sizeof(float) fromRegion:region mipmapLevel:0];
+  [output getBytes:texels.data() bytesPerRow:side * sizeof(uint32_t) fromRegion:region mipmapLevel:0];
+  for (unsigned i = 0; i < count; ++i) {
+    const float value = initial[i] + 0.25f;
+    if (updated[i] != value)
+      return fprintf(stderr, "%s: texel %u is %g, expected %g\n", test, i, updated[i], value), false;
+    const uint32_t packed = 0xff008000u | uint32_t(std::lround(value * 255.0f));
+    check(texels[i] == packed, test, "read after write", i, texels[i], packed);
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 41)
+  if (argc != 44)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
                            "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
-                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv storage_buffer_array.spv descriptor_alias.spv uniform_buffer_array.spv array_length.spv buffer_copy.spv variable_pointers.spv\n"),
+                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv storage_buffer_array.spv descriptor_alias.spv uniform_buffer_array.spv array_length.spv buffer_copy.spv variable_pointers.spv storage.spv formatless_storage.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -1213,33 +1311,36 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testComputeWords(c, argv[argc - 23], "replicated composites", 1, {14, 60, 22, 22}) && ran;
-    ran = testComputeWords(c, argv[argc - 22], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
-    ran = testHlslCounter(c, argv[argc - 21]) && ran;
-    ran = testComputeWords(c, argv[argc - 20], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 19], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 18], "integer subgroup arithmetic", 1,
+    ran = testFormatlessStorage(c, argv[18], "aliased storage texture views") && ran;
+    ran = testComputeWords(c, argv[argc - 25], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 24], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
+    ran = testHlslCounter(c, argv[argc - 23]) && ran;
+    ran = testComputeWords(c, argv[argc - 22], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 21], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 20], "integer subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 17], "floating-point subgroup arithmetic", 1,
+    ran = testComputeWords(c, argv[argc - 19], "floating-point subgroup arithmetic", 1,
                            {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 16], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
-    ran = testSubgroupBuiltins(c, argv[argc - 15]) && ran;
-    ran = testPrivateFence(c, argv[argc - 14]) && ran;
-    ran = testComputeWords(c, argv[argc - 13], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
-    ran = testComputeWords(c, argv[argc - 12], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
+    ran = testComputeWords(c, argv[argc - 18], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
+    ran = testSubgroupBuiltins(c, argv[argc - 17]) && ran;
+    ran = testPrivateFence(c, argv[argc - 16]) && ran;
+    ran = testComputeWords(c, argv[argc - 15], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
+    ran = testComputeWords(c, argv[argc - 14], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
     const std::array<uint32_t, 4> floatModeResults{0x80000000u, 0xff800000u, 1, 0};
-    ran = testComputeWords(c, argv[argc - 11], "signed-zero and NaN preservation", 1, floatModeResults, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 10], "explicit floating-point defaults", 1, floatModeResults, {}, 4) && ran;
-    ran = testComputeWords(c, argv[argc - 9], "workgroup booleans and narrow integers", 1,
+    ran = testComputeWords(c, argv[argc - 13], "signed-zero and NaN preservation", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 12], "explicit floating-point defaults", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 11], "workgroup booleans and narrow integers", 1,
                            {621, 602, 714, 728}, {}, 4) && ran;
-    ran = testBufferAggregate(c, argv[argc - 8]) && ran;
-    ran = testScalarBufferLayout(c, argv[argc - 7]) && ran;
-    ran = testStorageBufferArray(c, argv[argc - 6]) && ran;
-    ran = testDescriptorAlias(c, argv[argc - 5]) && ran;
-    ran = testUniformBufferArray(c, argv[argc - 4]) && ran;
-    ran = testArrayLength(c, argv[argc - 3]) && ran;
-    ran = testBufferCopy(c, argv[argc - 2]) && ran;
-    ran = testVariablePointers(c, argv[argc - 1]) && ran;
+    ran = testBufferAggregate(c, argv[argc - 10]) && ran;
+    ran = testScalarBufferLayout(c, argv[argc - 9]) && ran;
+    ran = testStorageBufferArray(c, argv[argc - 8]) && ran;
+    ran = testDescriptorAlias(c, argv[argc - 7]) && ran;
+    ran = testUniformBufferArray(c, argv[argc - 6]) && ran;
+    ran = testArrayLength(c, argv[argc - 5]) && ran;
+    ran = testBufferCopy(c, argv[argc - 4]) && ran;
+    ran = testVariablePointers(c, argv[argc - 3]) && ran;
+    ran = testStorageTextures(c, argv[argc - 2]) && ran;
+    ran = testFormatlessStorage(c, argv[argc - 1], "formatless storage textures") && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

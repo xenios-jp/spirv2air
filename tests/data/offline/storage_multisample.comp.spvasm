@@ -1,0 +1,54 @@
+; Read each sample separately. A second image has query-only access.
+OpCapability Shader
+OpCapability StorageImageMultisample
+OpCapability ImageQuery
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid
+OpExecutionMode %main LocalSize 4 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 0
+OpDecorate %image NonWritable
+OpDecorate %query DescriptorSet 0
+OpDecorate %query Binding 2
+OpDecorate %query NonReadable
+OpDecorate %query NonWritable
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 1
+OpDecorate %array ArrayStride 16
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint2 = OpTypeVector %uint 2
+%uint3 = OpTypeVector %uint 3
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%uint_0 = OpConstant %uint 0
+%origin = OpConstantNull %uint2
+%ms = OpTypeImage %float 2D 0 0 1 2 Rgba16f
+%array = OpTypeRuntimeArray %float4
+%block = OpTypeStruct %array
+%input_ptr = OpTypePointer Input %uint3
+%image_ptr = OpTypePointer UniformConstant %ms
+%out_ptr = OpTypePointer StorageBuffer %block
+%texel_ptr = OpTypePointer StorageBuffer %float4
+%gid = OpVariable %input_ptr Input
+%image = OpVariable %image_ptr UniformConstant
+%query = OpVariable %image_ptr UniformConstant
+%out = OpVariable %out_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %uint3 %gid
+%sample = OpCompositeExtract %uint %id 0
+%src = OpLoad %ms %image
+%value = OpImageRead %float4 %src %origin Sample %sample
+%query_handle = OpLoad %ms %query
+%count = OpImageQuerySamples %uint %query_handle
+%count_as_float = OpConvertUToF %float %count
+%result = OpCompositeInsert %float4 %count_as_float %value 2
+%dst = OpAccessChain %texel_ptr %out %uint_0 %sample
+OpStore %dst %result
+OpReturn
+OpFunctionEnd
