@@ -175,6 +175,10 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
   assemble(offline_storage_alias offline/storage_alias.comp.spvasm vulkan1.1)
   assemble(offline_storage_cube offline/storage_cube.comp.spvasm vulkan1.1)
   assemble(offline_storage_dimensions offline/storage_dimensions.comp.spvasm vulkan1.3)
+  assemble(offline_volatile_image_copy offline/volatile_image_copy.comp.spvasm vulkan1.3)
+  assemble(offline_subpass offline/subpass.frag.spvasm vulkan1.3)
+  assemble(offline_volatile_image_twice offline/volatile_image_twice.comp.spvasm vulkan1.3)
+  assemble(offline_volatile_image_unused offline/volatile_image_unused.comp.spvasm vulkan1.3)
   assemble(offline_texel_buffer offline/texel_buffer.comp.spvasm vulkan1.3)
   assemble(offline_texel_fetch_dimensions offline/texel_fetch_dimensions.comp.spvasm vulkan1.3)
   assemble(offline_packed_texel_buffer offline/packed_texel_buffer.comp.spvasm vulkan1.3)
@@ -219,7 +223,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
                                    ${rastercentroid_SPV} ${uniform_id_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
                                    ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV}
                                    ${subgroup_compute_builtins_SPV} ${subgroup_fragment_builtins_SPV}
-                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${buffer_copy_SPV} ${offline_storage_SPV} ${offline_storage_alias_SPV} ${offline_storage_cube_SPV} ${offline_storage_dimensions_SPV} ${offline_texel_fetch_dimensions_SPV} ${offline_packed_texel_buffer_SPV} ${offline_texel_buffer_SPV} ${offline_formatless_storage_SPV} ${offline_storage_multisample_SPV} ${offline_storage_multisample_write_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
+                                   ${private_fence_SPV} ${workgroup_fence_SPV} ${workgroup_types_SPV} ${buffer_copy_SPV} ${offline_storage_SPV} ${offline_storage_alias_SPV} ${offline_storage_cube_SPV} ${offline_storage_dimensions_SPV} ${offline_volatile_image_copy_SPV} ${offline_volatile_image_twice_SPV} ${offline_volatile_image_unused_SPV} ${offline_subpass_SPV} ${offline_texel_fetch_dimensions_SPV} ${offline_packed_texel_buffer_SPV} ${offline_texel_buffer_SPV} ${offline_formatless_storage_SPV} ${offline_storage_multisample_SPV} ${offline_storage_multisample_write_SPV} ${offline_scalar_layout_SPV} ${offline_aggregate_SPV} ${shared_fence_reject_SPV}
                                    ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${offline_variable_pointers_SPV} ${array_length_full_slots_SPV} ${vulkan_local_fence_SPV}
                                    ${entry_fence_SPV} ${entry_fence_device_store_SPV} ${entry_fence_atomic_SPV}
                                    ${float_preserve_SPV} ${compute_float_default_SPV} ${fragment_float_default_SPV}
@@ -403,6 +407,21 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
       -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-packed-texel-buffer-size
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
     set_tests_properties(cpu_reject_packed_texel_buffer_size PROPERTIES LABELS CPU)
+    add_test(NAME cpu_volatile_image_copy COMMAND spirv2air_cli ${offline_volatile_image_copy_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/volatile-image-copy.metallib --buffer 0:0:0 --texture 0:1:3)
+    add_test(NAME cpu_input_attachment COMMAND spirv2air_cli ${offline_subpass_SPV}
+      ${CMAKE_CURRENT_BINARY_DIR}/input-attachment.metallib
+      --direct-bindings --texture 0:3:0 --texture 0:7:1)
+    set_tests_properties(cpu_volatile_image_copy cpu_input_attachment PROPERTIES LABELS CPU)
+    foreach(case IN ITEMS twice unused)
+      add_test(NAME cpu_reject_volatile_image_${case} COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_volatile_image_${case}_SPV}
+        "-DARGS=--buffer;0:0:0;--texture;0:1:3"
+        "-DREJECT_MESSAGE=Volatile requires one observable storage image read"
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reject-volatile-image-${case}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(cpu_reject_volatile_image_${case} PROPERTIES LABELS CPU)
+    endforeach()
     add_test(NAME cpu_storage_buffer_array COMMAND spirv2air_cli ${offline_storage_buffer_array_SPV}
       ${CMAKE_CURRENT_BINARY_DIR}/storage-buffer-array.metallib --buffer 1:2:4)
     add_test(NAME cpu_uniform_buffer_array COMMAND spirv2air_cli ${offline_uniform_buffer_array_SPV}
@@ -577,6 +596,21 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
         -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-texel-fetch-dimensions
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
       set_tests_properties(apple_tools_texel_fetch_dimensions PROPERTIES LABELS CPU)
+      add_test(NAME apple_tools_volatile_image_copy COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_volatile_image_copy_SPV}
+        "-DARGS=--buffer;0:0:0;--texture;0:1:3"
+        "-DEXPECT=call .*@air.read_texture_2d.*store i32"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-volatile-image-copy
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      add_test(NAME apple_tools_input_attachment COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_subpass_SPV}
+        "-DARGS=--direct-bindings;--texture;0:3:0;--texture;0:7:1"
+        "-DEXPECT=air.convert.u.v2i32.f.v2f32.*air.read_texture_2d[.]v4f32.*air.read_texture_2d_ms[.]v4f32.*air.sample_id"
+        -DVALIDATE=${s2a_validate} -DOBJDUMP=${s2a_objdump}
+        -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/apple-tools-input-attachment
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apple_validate.cmake)
+      set_tests_properties(apple_tools_volatile_image_copy apple_tools_input_attachment PROPERTIES LABELS CPU)
       add_test(NAME apple_tools_packed_texel_buffer COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:spirv2air_cli> -DINPUT=${offline_packed_texel_buffer_SPV}
         "-DARGS=--texture;0:3:0;--texture;0:7:1;--texture;0:9:2;--texture;0:11:3"
@@ -719,7 +753,7 @@ if(BUILD_TESTING AND SPIRV2AIR_BUILD_TESTS)
     add_test(NAME fold_gpu COMMAND fold_gpu)
     add_test(NAME forward_gpu COMMAND forward_gpu ${forward_vert_SPV})
     add_test(NAME compute_gpu COMMAND compute_gpu ${ids_SPV} ${shared_SPV} ${atomics_SPV} ${fetch_SPV} ${bits_SPV} ${ieee_SPV} ${pack_SPV} ${strictmul_SPV}
-             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${offline_storage_alias_SPV} ${offline_storage_cube_SPV} ${offline_storage_dimensions_SPV} ${offline_packed_texel_buffer_SPV} ${offline_texel_fetch_dimensions_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
+             ${integer_SPV} ${float_math_SPV} ${packing_SPV} ${atomic_extra_SPV} ${strictmul_none_SPV} ${tables_SPV} ${lanes_SPV} ${local_copy_bool_vector_SPV} ${half_arithmetic_SPV} ${offline_storage_alias_SPV} ${offline_storage_cube_SPV} ${offline_storage_dimensions_SPV} ${offline_packed_texel_buffer_SPV} ${offline_texel_fetch_dimensions_SPV} ${offline_volatile_image_copy_SPV} ${replicated_composites_SPV} ${offline_device_index_SPV} ${offline_hlsl_counter_SPV} ${subgroup_vote_SPV} ${subgroup_ballot_SPV}
              ${subgroup_integer_arithmetic_SPV} ${subgroup_float_arithmetic_SPV} ${matrix_instructions_SPV}
              ${subgroup_compute_builtins_SPV} ${private_fence_SPV} ${workgroup_fence_SPV} ${entry_fence_SPV} ${float_preserve_SPV} ${compute_float_default_SPV} ${workgroup_types_SPV} ${offline_aggregate_SPV} ${offline_scalar_layout_SPV} ${offline_storage_buffer_array_SPV} ${offline_descriptor_alias_SPV} ${offline_uniform_buffer_array_SPV} ${offline_array_length_SPV} ${buffer_copy_SPV} ${offline_variable_pointers_SPV} ${offline_storage_SPV} ${offline_formatless_storage_SPV})
     add_test(NAME tess_gpu COMMAND tess_gpu ${quad_SPV} ${triangle_SPV})

@@ -220,6 +220,7 @@ const char* textureVectorSuffix(const SType& scalar) {
 const char* imageDimension(const SType& image) {
   switch (image.dim) {
     case spv::Dim1D: return "1d";
+    case spv::DimSubpassData:
     case spv::Dim2D: return image.multisampled ? "2d_ms" : image.arrayed ? "2d_array" : "2d";
     case spv::Dim3D: return "3d";
     case spv::DimCube: return image.arrayed ? "cube_array" : "cube";
@@ -346,6 +347,7 @@ class Translator {
   Value* packedTexelCoordinates(Value* index);
   ImageAccess storageImageAccess(unsigned slot) const;
   Value* storageImageIO(const Inst& in);
+  Value* readInputAttachment(const Inst& in, const SType& image);
   Value* atomic(const Inst& in);
   Value* atomicExtra(const Inst& in);
   Value* imageQuery(const Inst& in);
@@ -421,11 +423,13 @@ class Translator {
   }
   uint32_t localSize_[3] = {1, 1, 1};
   bool logicalGLSL450_ = false;
+  uint32_t volatileImage_ = kNone;
   bool localVulkanMemoryModel_ = false;
   bool resourceFreeFences_ = true;
   bool explicitFloatMode_ = false;
   const uint32_t* redundantEntryFence_ = nullptr;
   void checkEntryFence(size_t index, const std::vector<uint32_t>& root);
+  bool isObservableVolatileImageRead(const std::vector<uint32_t>& pointerRoots) const;
   Type* workgroupStorageType(Type* valueType);
   Value* convertWorkgroupValue(Value* value, Type* target);
   uint32_t glslExt_ = kNone;
@@ -782,6 +786,10 @@ void Translator::decode() {
             break;
           case spv::DecorationAliased: case spv::DecorationRestrict: break;
           case spv::DecorationCoherent: break;  // device atomics are coherent already (the ZPD counter)
+          case spv::DecorationVolatile:
+            if (volatileImage_ != kNone) fail("multiple Volatile variables are unsupported");
+            volatileImage_ = in.operand(0);
+            break;
           case spv::DecorationNonReadable:
             d.nonReadable = true;
             break;
@@ -936,6 +944,8 @@ void Translator::decode() {
   if (model_ != spv::ExecutionModelVertex && model_ != spv::ExecutionModelFragment &&
       model_ != spv::ExecutionModelTessellationEvaluation && model_ != spv::ExecutionModelGLCompute)
     fail("execution model " + std::to_string(model_));
+  if (volatileImage_ != kNone && (!logicalGLSL450_ || !isObservableVolatileImageRead(root)))
+    fail("Volatile requires one observable storage image read in a straight-line compute entry");
   if ((model_ == spv::ExecutionModelTessellationEvaluation) != (patchDomain_ != PatchDomain::None))
     fail("tessellation domain");
   if (compute()) {
@@ -956,6 +966,61 @@ void Translator::decode() {
     if (logicalGLSL450_ && !resourceFreeFences_ && firstMemoryBarrier)
       checkEntryFence(firstMemoryBarrier, root);
   }
+}
+
+bool Translator::isObservableVolatileImageRead(const std::vector<uint32_t>& pointerRoots) const {
+  if (!compute() || volatileImage_ >= varType_.size() ||
+      varType_[volatileImage_] == kNone) return false;
+  const auto& pointer = type(varType_[volatileImage_]);
+  if (pointer.storage != spv::StorageClassUniformConstant || !type(pointer.elem).storageImage ||
+      decor_[volatileImage_].nonReadable) return false;
+
+  // The entire entry point has one read and its dependent store. There is no control flow or other
+  // memory access that could let the compiler drop, merge, or duplicate the read.
+  uint32_t imageHandle = kNone, texel = kNone;
+  bool sawLabel = false, wroteResult = false;
+  for (size_t i = functionBegin_ + 1; i < functionEnd_; ++i) {
+    const auto& in = insts_[i];
+    switch (in.op) {
+      case spv::OpLine: case spv::OpNoLine: case spv::OpNop: break;
+      case spv::OpLabel:
+        if (sawLabel) return false;
+        sawLabel = true;
+        break;
+      case spv::OpLoad:
+        if (in.wc != 4 || in.operand(2) != volatileImage_ || imageHandle != kNone) return false;
+        imageHandle = in.operand(1);
+        break;
+      case spv::OpImageRead:
+        if (imageHandle == kNone || in.operand(2) != imageHandle || texel != kNone) return false;
+        texel = in.operand(1);
+        break;
+      case spv::OpCompositeExtract:
+      case spv::OpCopyObject:
+        if (texel == kNone || in.operand(2) != texel) return false;
+        texel = in.operand(1);
+        break;
+      case spv::OpAccessChain: case spv::OpInBoundsAccessChain:
+        if (in.wc < 4 || !std::all_of(in.w + 4, in.w + in.wc, [&](uint32_t id) { return isConstant(id); }))
+          return false;
+        break;
+      case spv::OpStore: {
+        if (in.wc != 3 || texel == kNone || in.operand(1) != texel || wroteResult) return false;
+        const uint32_t address = in.operand(0);
+        if (address >= pointerRoots.size()) return false;
+        const uint32_t root = pointerRoots[address] == kNone ? address : pointerRoots[address];
+        if (root >= varType_.size() || varType_[root] == kNone) return false;
+        const auto& output = type(varType_[root]);
+        if (output.storage != spv::StorageClassStorageBuffer &&
+            !(output.storage == spv::StorageClassUniform && decor_[output.elem].bufferBlock)) return false;
+        wroteResult = true;
+        break;
+      }
+      case spv::OpReturn: break;
+      default: return false;
+    }
+  }
+  return sawLabel && wroteResult;
 }
 
 void Translator::checkEntryFence(size_t index, const std::vector<uint32_t>& root) {
@@ -1123,8 +1188,17 @@ void Translator::declareType(const Inst& in) {
       if (type(t.elem).containsNarrowInteger) fail("narrow integer image component");
       t.dim = spv::Dim(in.operand(2));
       t.arrayed = in.operand(4) != 0;
+      t.multisampled = in.operand(5) != 0;
+      if (t.dim == spv::DimSubpassData) {
+        if (model_ != spv::ExecutionModelFragment || t.arrayed || in.operand(3) != 0 ||
+            in.operand(6) != 2 || in.operand(7) != spv::ImageFormatUnknown)
+          fail("input attachment must be non-arrayed fragment SubpassData");
+        const auto component = type(t.elem).op;
+        if (component != spv::OpTypeFloat && (!directBindings() || component != spv::OpTypeInt))
+          fail("input attachment component type");
+        break;
+      }
       if (directBindings()) {
-        t.multisampled = in.operand(5) != 0;
         const uint32_t sampled = in.operand(6);
         if (t.dim == spv::DimBuffer) {
           if (t.arrayed || t.multisampled || in.operand(3) == 1 || (sampled != 1 && sampled != 2))
@@ -1151,14 +1225,7 @@ void Translator::declareType(const Inst& in) {
         break;
       }
       if (type(t.elem).op != spv::OpTypeFloat) fail("non-float image");
-      if (t.dim == spv::DimSubpassData) {
-        if (model_ != spv::ExecutionModelFragment || t.arrayed || in.operand(3) != 0 ||
-            in.operand(6) != 2 || in.operand(7) != spv::ImageFormatUnknown)
-          fail("input attachment must be non-arrayed fragment SubpassData");
-        t.multisampled = in.operand(5) != 0;
-        break;
-      }
-      if (in.operand(5)) fail("multisampled image");
+      if (t.multisampled) fail("multisampled image");
       if (t.dim != spv::Dim2D && t.dim != spv::DimCube && !(t.dim == spv::Dim3D && !t.arrayed))
         fail("image dimension " + std::to_string(t.dim) + (t.arrayed ? " arrayed" : ""));
       break;
@@ -1221,6 +1288,7 @@ void Translator::buildSignature() {
   // Classify the module-scope variables.
   std::map<uint32_t, uint32_t> inputs, outputs;  // location -> variable
   std::vector<uint32_t> directResources;
+  bool needsAttachmentPosition = false;
   uint32_t vertexIndex = kNone, baseVertex = kNone, primitiveId = kNone, fragCoord = kNone, frontFacing = kNone, perVertex = kNone,
            fragDepth = kNone, fragStencil = kNone, sampleMask = kNone, sampleMaskIn = kNone, sampleId = kNone,
            samplePosition = kNone,
@@ -1330,6 +1398,8 @@ void Translator::buildSignature() {
         break;
       case spv::StorageClassUniformConstant: {
         if (directBindings()) {
+          const auto& resource = type(pt.elem);
+          needsAttachmentPosition |= resource.op == spv::OpTypeImage && resource.dim == spv::DimSubpassData;
           directResources.push_back(var);
           break;
         }
@@ -1424,7 +1494,7 @@ void Translator::buildSignature() {
               {S("air.arg_type_name"), S(varyingTypeName(type(varType_[var]).elem)), S("air.arg_name"), S(name)});
     argOfInput_[var] = int(addArg(t, md));
   }
-  if (needsFineDerivatives_ || fragCoord != kNone) {
+  if (needsAttachmentPosition || needsFineDerivatives_ || fragCoord != kNone) {
     argFragmentPosition_ = int(addArg(v4f32_, {S("air.position"), S("air.center"), S("air.no_perspective"),
                                               S("air.arg_type_name"), S("float4"), S("air.arg_name"), S("position")}));
     if (fragCoord != kNone) argOfInput_[fragCoord] = argFragmentPosition_;
@@ -1642,11 +1712,15 @@ void Translator::collectDirectTextures() {
     if (pointer.storage != spv::StorageClassUniformConstant) continue;
     const auto& image = type(pointer.elem);
     if (image.op != spv::OpTypeImage) continue;
+    if (image.dim == spv::DimSubpassData && decor_[var].attachment == kNone)
+      fail("input attachment requires InputAttachmentIndex");
     const unsigned slot = binding(var).texture;
     auto [entry, inserted] = directTextures_.try_emplace(slot, DirectTexture{var});
     auto& texture = entry->second;
     if (!inserted && (!sameDescriptor(texture.variable, var) ||
-                      type(varType_[texture.variable]).elem != pointer.elem))
+                      type(varType_[texture.variable]).elem != pointer.elem ||
+                      (image.dim == spv::DimSubpassData &&
+                       decor_[texture.variable].attachment != decor_[var].attachment)))
       fail("incompatible descriptors share a Metal texture slot");
     if (!image.storageImage) continue;
     auto use = storageImageUse_.find(var);
@@ -1756,7 +1830,7 @@ void Translator::addDirectResourceArg(uint32_t var) {
                                   : imageAccess == ImageAccess::Write ? "write" : "read_write")
                                : (image.multisampled ? "read" : "sample");
       const std::string prefix = std::string("texture") + imageDimension(image) + "<";
-      const auto dim = image.dim == spv::DimBuffer ? spv::Dim2D : image.dim;
+      const auto dim = image.dim == spv::DimBuffer || image.dim == spv::DimSubpassData ? spv::Dim2D : image.dim;
       const unsigned key = dim | (image.arrayed ? kArrayedKey : 0) |
                            (image.multisampled ? kMultisampledKey : 0);
       texture.arg = int(addArg(
@@ -3578,26 +3652,11 @@ void Translator::translate(const Inst& in) {
       break;
     case spv::OpImageRead: {
       auto image = loadedImageType_.find(in.operand(2));
-      if (image != loadedImageType_.end() && type(image->second).storageImage) {
-        set(storageImageIO(in));
-        break;
-      }
-      if (image == loadedImageType_.end() || type(image->second).dim != spv::DimSubpassData)
-        fail("OpImageRead requires a framebuffer input attachment");
-      if (rt() != m_.vecTy(f32_, 4)) fail("input attachment read must return float4");
-      if (!isConstant(in.operand(3))) fail("input attachment requires zero coordinates");
-      Constant* c = consts_[in.operand(3)];
-      bool zero = c->ck == Constant::Null;
-      if (c->ck == Constant::Aggregate) {
-        zero = c->ops.size() == 2;
-        for (Constant* lane : c->ops) zero &= lane->ck == Constant::Int && lane->bits == 0;
-      }
-      if (!zero || c->type != m_.vecTy(i32_, 2)) fail("input attachment requires zero int2 coordinates");
-      if (type(image->second).multisampled) {
-        if (in.wc != 7 || in.operand(4) != spv::ImageOperandsSampleMask || !sampleIdLoads_.count(in.operand(5)))
-          fail("input attachment can only read the current SampleId");
-      } else if (in.wc != 5) fail("single-sample input attachment operands");
-      set(op(2));
+      if (image == loadedImageType_.end()) fail("OpImageRead requires an image");
+      const auto& imageType = type(image->second);
+      if (imageType.storageImage) set(storageImageIO(in));
+      else if (imageType.dim == spv::DimSubpassData) set(readInputAttachment(in, imageType));
+      else fail("OpImageRead requires a storage image or input attachment");
       break;
     }
     case spv::OpImageFetch:
@@ -4680,6 +4739,43 @@ Value* Translator::storageImageIO(const Inst& in) {
       intrinsic("air.read_texture_" + dim + suffix, m_.literalStructTy({vec4, i8_}), args, AttrClass::TextureRead),
       {0});
   return leadingComponents(texel, result == scalar ? 1 : result->n);
+}
+
+Value* Translator::readInputAttachment(const Inst& in, const SType& image) {
+  const bool direct = directBindings();
+  if (llvmType(in.operand(0)) != m_.vecTy(llvmType(image.elem), 4))
+    fail("input attachment read must return a four-component texel");
+  if (!isConstant(in.operand(3))) fail("input attachment requires zero coordinates");
+  Constant* coord = consts_[in.operand(3)];
+  bool zero = coord->ck == Constant::Null;
+  if (coord->ck == Constant::Aggregate) {
+    zero = coord->ops.size() == 2;
+    for (Constant* lane : coord->ops) {
+      uint32_t value;
+      zero &= constU32(lane, value) && value == 0;
+    }
+  }
+  if (!zero || coord->type != m_.vecTy(i32_, 2)) fail("input attachment requires zero int2 coordinates");
+  if (image.multisampled) {
+    if (in.wc != 7 || in.operand(4) != spv::ImageOperandsSampleMask)
+      fail("multisampled input attachment requires a sample index");
+    if (!direct && !sampleIdLoads_.count(in.operand(5)))
+      fail("framebuffer feedback can only read the current SampleId");
+  } else if (in.wc != 5) {
+    fail("single-sample input attachment operands");
+  }
+  Value* source = val(in.operand(2));
+  if (!direct) return source;
+
+  // A texture-backed attachment is read at the current pixel, with an explicit sample index for MSAA.
+  Value* xy = leadingComponents(main_->args[argFragmentPosition_], 2);
+  Value* pixel = intrinsic("air.convert.u.v2i32.f.v2f32", m_.vecTy(i32_, 2), {xy}, AttrClass::Pure);
+  Value* index = image.multisampled ? val(in.operand(5)) : cint(0);
+  Type* result = llvmType(in.operand(0));
+  const auto name = std::string("air.read_texture_") + imageDimension(image) + textureVectorSuffix(type(image.elem));
+  Value* value = intrinsic(name, m_.literalStructTy({result, i8_}), {source, pixel, index, cint(image.multisampled ? 1 : 0)},
+                           AttrClass::TextureRead);
+  return b_->extractValue(value, {0});
 }
 
 // The array layer of an image sample: SPIR-V (and Vulkan) take clamp(RoundEven(coordinate), 0, layers - 1). rint is the

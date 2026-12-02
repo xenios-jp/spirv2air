@@ -1,0 +1,38 @@
+; A volatile image read feeds the only storage buffer store.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %copy "copy" %image %out
+OpExecutionMode %copy LocalSize 1 1 1
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 1
+OpDecorate %image Volatile
+OpDecorate %image Coherent
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 0
+OpDecorate %buffer Block
+OpMemberDecorate %buffer 0 Offset 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint2 = OpTypeVector %uint 2
+%uint4 = OpTypeVector %uint 4
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%coord = OpConstantComposite %uint2 %one %zero
+%image_type = OpTypeImage %uint 2D 0 0 0 2 R32ui
+%image_ptr = OpTypePointer UniformConstant %image_type
+%image = OpVariable %image_ptr UniformConstant
+%buffer = OpTypeStruct %uint
+%out_ptr = OpTypePointer StorageBuffer %buffer
+%word_ptr = OpTypePointer StorageBuffer %uint
+%out = OpVariable %out_ptr StorageBuffer
+
+%copy = OpFunction %void None %fn
+%entry_c = OpLabel
+%handle_c = OpLoad %image_type %image
+%texel_c = OpImageRead %uint4 %handle_c %coord
+%word_c = OpCompositeExtract %uint %texel_c 0
+%dest_c = OpAccessChain %word_ptr %out %zero
+OpStore %dest_c %word_c
+OpReturn
+OpFunctionEnd

@@ -123,7 +123,8 @@ struct Options {
   // [[buffer(n)]] of the push constant block (a constant-address-space buffer; bind it with setBytes). -1: none.
   int pushConstantBuffer = -1;
   // Use direct Metal resource bindings (Options::bindings and pushConstantBuffer) instead of the graphics
-  // argument-buffer layout on Fragment modules. Ignored by GLCompute (which always uses direct bindings).
+  // argument-buffer layout on Fragment modules. Bind input attachments as 2D texture views of the stored
+  // attachment, with the original sample count. Ignored by GLCompute (which always uses direct bindings).
   bool directBindings = false;
   // Thread constant jumps through a switch-based dispatch loop (including the Xenos loop emitted by xenia).
   // Enabled by default; disabling preserves the original dispatch control flow. This option affects output bytes.

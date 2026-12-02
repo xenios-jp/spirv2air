@@ -1,0 +1,47 @@
+; A stored single-sample input and a multisampled input use independent texture slots.
+OpCapability Shader
+OpCapability InputAttachment
+OpCapability SampleRateShading
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %sample %source %source_ms %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %sample BuiltIn SampleId
+OpDecorate %sample Flat
+OpDecorate %source DescriptorSet 0
+OpDecorate %source Binding 3
+OpDecorate %source InputAttachmentIndex 0
+OpDecorate %source_ms DescriptorSet 0
+OpDecorate %source_ms Binding 7
+OpDecorate %source_ms InputAttachmentIndex 1
+OpDecorate %color Location 0
+%void = OpTypeVoid
+%int = OpTypeInt 32 1
+%int2 = OpTypeVector %int 2
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%coord = OpConstantNull %int2
+%fixed = OpConstant %int 2
+%single_type = OpTypeImage %float SubpassData 0 0 0 2 Unknown
+%ms_type = OpTypeImage %float SubpassData 0 0 1 2 Unknown
+%single_ptr = OpTypePointer UniformConstant %single_type
+%ms_ptr = OpTypePointer UniformConstant %ms_type
+%sample_ptr = OpTypePointer Input %int
+%color_ptr = OpTypePointer Output %float4
+%function = OpTypeFunction %void
+%source = OpVariable %single_ptr UniformConstant
+%source_ms = OpVariable %ms_ptr UniformConstant
+%sample = OpVariable %sample_ptr Input
+%color = OpVariable %color_ptr Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%chosen = OpLoad %int %sample
+%single = OpLoad %single_type %source
+%multi = OpLoad %ms_type %source_ms
+%base = OpImageRead %float4 %single %coord
+%current = OpImageRead %float4 %multi %coord Sample %chosen
+%other = OpImageRead %float4 %multi %coord Sample %fixed
+%sum = OpFAdd %float4 %base %current
+%result = OpFAdd %float4 %sum %other
+OpStore %color %result
+OpReturn
+OpFunctionEnd

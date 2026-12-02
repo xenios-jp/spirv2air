@@ -1396,6 +1396,42 @@ bool testStorageDimensions(const Context& c, const char* file) {
   return true;
 }
 
+bool testVolatileImageRead(const Context& c, const char* file) {
+  const char* test = "observable volatile storage image read";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0}, {0, 1, 0, 3}};
+  const auto pipeline = makePipeline(c, test, file, options, 1);
+  if (!pipeline) return false;
+
+  auto descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
+                                                                     width:2 height:1 mipmapped:NO];
+  descriptor.usage = MTLTextureUsageShaderRead;
+  descriptor.storageMode = MTLStorageModeShared;
+  const auto source = [c.device newTextureWithDescriptor:descriptor];
+  const uint32_t zero = 0;
+  const auto output = makeBuffer(c, &zero, sizeof(zero));
+  if (!source || !output) return false;
+
+  for (uint32_t expected : {0x135700aau, 0xe2014403u}) {
+    const std::array<uint32_t, 2> texels{0x12345678u, expected};
+    [source replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0
+                   withBytes:texels.data() bytesPerRow:sizeof(texels)];
+    *static_cast<uint32_t*>(output.contents) = 0;
+    const auto commands = [c.queue commandBuffer];
+    const auto encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:output offset:0 atIndex:0];
+    [encoder setTexture:source atIndex:3];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
+    if (!wait(commands, test)) return false;
+
+    const uint32_t actual = *static_cast<const uint32_t*>(output.contents);
+    check(actual == expected, test, "texel readback", 0, actual, expected);
+  }
+  return true;
+}
+
 bool testPackedTexelBuffer(const Context& c, const char* file) {
   const char* test = "packed texel buffers";
   spirv2air::Options options;
@@ -1512,10 +1548,10 @@ bool testTexelFetchDimensions(const Context& c, const char* file) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 48)
+  if (argc != 49)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv storage_cube.spv storage_dimensions.spv packed_texel_buffer.spv texel_fetch_dimensions.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv storage_cube.spv storage_dimensions.spv packed_texel_buffer.spv texel_fetch_dimensions.spv volatile_image_copy.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
                            "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
                            "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv storage_buffer_array.spv descriptor_alias.spv uniform_buffer_array.spv array_length.spv buffer_copy.spv variable_pointers.spv storage.spv formatless_storage.spv\n"),
            2;
@@ -1545,6 +1581,7 @@ int main(int argc, char** argv) {
     ran = testStorageDimensions(c, argv[20]) && ran;
     ran = testPackedTexelBuffer(c, argv[21]) && ran;
     ran = testTexelFetchDimensions(c, argv[22]) && ran;
+    ran = testVolatileImageRead(c, argv[23]) && ran;
     ran = testComputeWords(c, argv[argc - 25], "replicated composites", 1, {14, 60, 22, 22}) && ran;
     ran = testComputeWords(c, argv[argc - 24], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
     ran = testHlslCounter(c, argv[argc - 23]) && ran;
