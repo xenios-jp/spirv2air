@@ -393,7 +393,8 @@ int main(int argc, const char** argv) {
       if (!checkDualSource(device, queue, vertex, [source newFunctionWithName:@"dualSource"], tlab)) return 1;
       for (bool direct : {false, true}) {
         spirv2air::Options options;
-        options.directBindings = direct;
+        options.graphicsBindingMode = direct ? spirv2air::GraphicsBindingMode::DirectFragmentResources
+                                                 : spirv2air::GraphicsBindingMode::ArgumentBuffers;
         if (!checkDualSource(device, queue, vertex, load(argv[8], options), tlab)) return 1;
       }
     }

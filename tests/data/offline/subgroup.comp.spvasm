@@ -1,0 +1,81 @@
+; Standard subgroup lane, vote, ballot, and prefix operations.
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformVote
+               OpCapability GroupNonUniformArithmetic
+               OpCapability GroupNonUniformBallot
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %4 "main" %SubgroupLocalInvocationId %48 %gl_LocalInvocationIndex %SubgroupSize
+               OpExecutionMode %4 LocalSize 32 1 1
+               OpDecorate %SubgroupLocalInvocationId RelaxedPrecision
+               OpDecorate %SubgroupLocalInvocationId BuiltIn SubgroupLocalInvocationId
+               OpDecorate %11 RelaxedPrecision
+               OpDecorate %_arr_v4uint_uint_32 ArrayStride 16
+               OpDecorate %_struct_46 Block
+               OpMemberDecorate %_struct_46 0 Offset 0
+               OpDecorate %48 Binding 0
+               OpDecorate %48 DescriptorSet 0
+               OpDecorate %gl_LocalInvocationIndex BuiltIn LocalInvocationIndex
+               OpDecorate %SubgroupSize RelaxedPrecision
+               OpDecorate %SubgroupSize BuiltIn SubgroupSize
+               OpDecorate %54 RelaxedPrecision
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+%_ptr_Input_uint = OpTypePointer Input %uint
+%SubgroupLocalInvocationId = OpVariable %_ptr_Input_uint Input
+       %bool = OpTypeBool
+     %uint_2 = OpConstant %uint 2
+     %uint_3 = OpConstant %uint 3
+     %uint_4 = OpConstant %uint 4
+     %v4uint = OpTypeVector %uint 4
+     %uint_1 = OpConstant %uint 1
+    %uint_32 = OpConstant %uint 32
+%_arr_v4uint_uint_32 = OpTypeArray %v4uint %uint_32
+ %_struct_46 = OpTypeStruct %_arr_v4uint_uint_32
+%_ptr_StorageBuffer__struct_46 = OpTypePointer StorageBuffer %_struct_46
+         %48 = OpVariable %_ptr_StorageBuffer__struct_46 StorageBuffer
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+%gl_LocalInvocationIndex = OpVariable %_ptr_Input_uint Input
+%SubgroupSize = OpVariable %_ptr_Input_uint Input
+     %uint_0 = OpConstant %uint 0
+%_ptr_StorageBuffer_v4uint = OpTypePointer StorageBuffer %v4uint
+          %4 = OpFunction %void None %3
+          %5 = OpLabel
+         %11 = OpLoad %uint %SubgroupLocalInvocationId
+         %17 = OpIEqual %bool %11 %uint_2
+         %19 = OpGroupNonUniformAny %bool %uint_3 %17
+               OpSelectionMerge %21 None
+               OpBranchConditional %19 %20 %21
+         %20 = OpLabel
+         %24 = OpIEqual %bool %11 %uint_4
+         %25 = OpGroupNonUniformAll %bool %uint_3 %24
+         %26 = OpLogicalNot %bool %25
+               OpBranch %21
+         %21 = OpLabel
+         %27 = OpPhi %bool %19 %5 %26 %20
+         %32 = OpULessThan %bool %11 %uint_3
+         %33 = OpGroupNonUniformBallot %v4uint %uint_3 %32
+         %36 = OpUMod %uint %11 %uint_2
+         %38 = OpIAdd %uint %36 %uint_1
+         %39 = OpGroupNonUniformIMul %uint %uint_3 ExclusiveScan %38
+         %42 = OpIAdd %uint %11 %uint_1
+         %43 = OpGroupNonUniformIAdd %uint %uint_3 InclusiveScan %42
+         %52 = OpLoad %uint %gl_LocalInvocationIndex
+         %54 = OpLoad %uint %SubgroupSize
+               OpSelectionMerge %58 None
+               OpBranchConditional %27 %57 %62
+         %57 = OpLabel
+         %61 = OpCompositeExtract %uint %33 0
+               OpBranch %58
+         %62 = OpLabel
+               OpBranch %58
+         %58 = OpLabel
+         %72 = OpPhi %uint %61 %57 %uint_0 %62
+         %66 = OpCompositeConstruct %v4uint %54 %72 %39 %43
+         %68 = OpAccessChain %_ptr_StorageBuffer_v4uint %48 %int_0 %52
+               OpStore %68 %66
+               OpReturn
+               OpFunctionEnd

@@ -1,0 +1,135 @@
+; The vertex entry packs a location component. The compute entry passes a texel
+; buffer and function-local pointers to helpers. Other entries must be able to
+; use the default binding mode without inheriting these requirements.
+OpCapability Shader
+OpCapability InputAttachment
+OpCapability Int8
+OpCapability SampledBuffer
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %compute "compute" %tex %out
+OpEntryPoint Fragment %fragment "fragment" %attachment %color
+OpEntryPoint Fragment %plain "fragment_default" %color
+OpEntryPoint Vertex %vertex "vertex" %x %w %yz %zw %position %vertexBlock
+OpExecutionMode %compute LocalSize 1 1 1
+OpExecutionMode %fragment OriginUpperLeft
+OpExecutionMode %plain OriginUpperLeft
+OpDecorate %tex DescriptorSet 0
+OpDecorate %tex Binding 0
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 1
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %attachment DescriptorSet 0
+OpDecorate %attachment Binding 2
+OpDecorate %attachment InputAttachmentIndex 0
+OpDecorate %color Location 0
+OpDecorate %x Location 0
+OpDecorate %w Location 1
+OpDecorate %yz Location 2
+OpDecorate %zw Location 3
+OpDecorate %position BuiltIn Position
+OpDecorate %vertexBlockType Block
+OpMemberDecorate %vertexBlockType 0 Location 1
+OpMemberDecorate %vertexBlockType 0 Component 1
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%char = OpTypeInt 8 1
+%uchar = OpTypeInt 8 0
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%int2 = OpTypeVector %int 2
+%uint4 = OpTypeVector %uint 4
+%char2 = OpTypeVector %char 2
+%uchar2 = OpTypeVector %uchar 2
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%origin = OpConstantNull %int2
+%redValue = OpConstant %float 1
+%black = OpConstant %float 0
+%redColor = OpConstantComposite %float4 %redValue %black %black %redValue
+%image = OpTypeImage %uint Buffer 0 0 0 1 Unknown
+%subpass = OpTypeImage %float SubpassData 0 0 0 2 Unknown
+%block = OpTypeStruct %uint
+%texPtr = OpTypePointer UniformConstant %image
+%attachmentPtr = OpTypePointer UniformConstant %subpass
+%blockPtr = OpTypePointer StorageBuffer %block
+%wordPtr = OpTypePointer StorageBuffer %uint
+%local = OpTypePointer Function %uint
+%output = OpTypePointer Output %float4
+%charPtr = OpTypePointer Input %char
+%ucharPtr = OpTypePointer Input %uchar
+%char2Ptr = OpTypePointer Input %char2
+%uchar2Ptr = OpTypePointer Input %uchar2
+%fn = OpTypeFunction %void
+%fetchFn = OpTypeFunction %uint %image
+%copyFn = OpTypeFunction %void %local %local
+%tex = OpVariable %texPtr UniformConstant
+%attachment = OpVariable %attachmentPtr UniformConstant
+%out = OpVariable %blockPtr StorageBuffer
+%color = OpVariable %output Output
+%x = OpVariable %charPtr Input
+%w = OpVariable %ucharPtr Input
+%yz = OpVariable %char2Ptr Input
+%zw = OpVariable %uchar2Ptr Input
+%position = OpVariable %output Output
+%vertexBlockType = OpTypeStruct %float
+%vertexBlockPtr = OpTypePointer Output %vertexBlockType
+%vertexBlock = OpVariable %vertexBlockPtr Output
+%vertexValue = OpConstantComposite %vertexBlockType %redValue
+%compute = OpFunction %void None %fn
+%entryC = OpLabel
+%src = OpVariable %local Function
+%dst = OpVariable %local Function
+%buffer = OpLoad %image %tex
+%value = OpFunctionCall %uint %fetch %buffer
+OpStore %src %value
+%call = OpFunctionCall %void %copy %dst %src
+%copied = OpLoad %uint %dst
+%outPtr = OpAccessChain %wordPtr %out %zero
+OpStore %outPtr %copied
+OpReturn
+OpFunctionEnd
+%fetch = OpFunction %uint None %fetchFn
+%handle = OpFunctionParameter %image
+%entryFetch = OpLabel
+%rgba = OpImageFetch %uint4 %handle %one
+%red = OpCompositeExtract %uint %rgba 0
+OpReturnValue %red
+OpFunctionEnd
+%copy = OpFunction %void None %copyFn
+%target = OpFunctionParameter %local
+%source = OpFunctionParameter %local
+%entryCopy = OpLabel
+OpCopyMemory %target %source
+OpReturn
+OpFunctionEnd
+%fragment = OpFunction %void None %fn
+%entryF = OpLabel
+%input = OpLoad %subpass %attachment
+%pixel = OpImageRead %float4 %input %origin
+OpStore %color %pixel
+OpReturn
+OpFunctionEnd
+%plain = OpFunction %void None %fn
+%entryP = OpLabel
+OpStore %color %redColor
+OpReturn
+OpFunctionEnd
+%vertex = OpFunction %void None %fn
+%entryV = OpLabel
+%x8 = OpLoad %char %x
+%w8 = OpLoad %uchar %w
+%yz8 = OpLoad %char2 %yz
+%zw8 = OpLoad %uchar2 %zw
+%y8 = OpCompositeExtract %char %yz8 0
+%z8 = OpCompositeExtract %uchar %zw8 0
+%fx = OpConvertSToF %float %x8
+%fy = OpConvertSToF %float %y8
+%fz = OpConvertUToF %float %z8
+%fw = OpConvertUToF %float %w8
+%pos = OpCompositeConstruct %float4 %fx %fy %fz %fw
+OpStore %position %pos
+OpStore %vertexBlock %vertexValue
+OpReturn
+OpFunctionEnd

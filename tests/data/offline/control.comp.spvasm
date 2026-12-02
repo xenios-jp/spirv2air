@@ -1,0 +1,103 @@
+; Exercise a raw helper call, an early return, a loop, specialization, barriers, and relaxed atomics.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %lid %input %output %shared
+OpExecutionModeId %main LocalSizeId %width %one %one
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %lid BuiltIn LocalInvocationIndex
+OpDecorate %width SpecId 3
+OpDecorate %salt SpecId 7
+OpDecorate %array ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %input DescriptorSet 1
+OpDecorate %input Binding 2
+OpDecorate %input NonWritable
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 7
+OpDecorate %output NonReadable
+%void = OpTypeVoid
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%seven = OpConstant %uint 7
+%eight = OpConstant %uint 8
+%thirteen = OpConstant %uint 13
+%barrier_semantics = OpConstant %uint 264
+%width = OpSpecConstant %uint 8
+%salt = OpSpecConstant %uint 19
+%adjustment = OpSpecConstantOp %uint IAdd %salt %two
+%array = OpTypeRuntimeArray %uint
+%block = OpTypeStruct %array
+%shared_array = OpTypeArray %uint %eight
+%input_uint3 = OpTypePointer Input %uint3
+%input_uint = OpTypePointer Input %uint
+%buffer_block = OpTypePointer StorageBuffer %block
+%buffer_uint = OpTypePointer StorageBuffer %uint
+%shared_ptr = OpTypePointer Workgroup %shared_array
+%shared_uint = OpTypePointer Workgroup %uint
+%entry = OpTypeFunction %void
+%transform_fn = OpTypeFunction %uint %uint %uint
+%gid = OpVariable %input_uint3 Input
+%lid = OpVariable %input_uint Input
+%input = OpVariable %buffer_block StorageBuffer
+%output = OpVariable %buffer_block StorageBuffer
+%shared = OpVariable %shared_ptr Workgroup
+%main = OpFunction %void None %entry
+%start = OpLabel
+%global = OpLoad %uint3 %gid
+%index = OpCompositeExtract %uint %global 0
+%lane = OpLoad %uint %lid
+%s = OpAccessChain %buffer_uint %input %zero %index
+%value = OpLoad %uint %s
+%mixed = OpFunctionCall %uint %transform %value %lane
+%current = OpAccessChain %shared_uint %shared %lane
+OpAtomicStore %current %two %zero %mixed
+OpControlBarrier %two %two %barrier_semantics
+%next_lane = OpIAdd %uint %lane %one
+%wrapped = OpBitwiseAnd %uint %next_lane %seven
+%next = OpAccessChain %shared_uint %shared %wrapped
+%neighbor = OpAtomicLoad %uint %next %two %zero
+%target = OpAccessChain %buffer_uint %output %zero %index
+OpAtomicStore %target %one %zero %mixed
+%old = OpAtomicIAdd %uint %target %one %zero %neighbor
+%before_decrement = OpAtomicIDecrement %uint %target %one %zero
+OpReturn
+OpFunctionEnd
+%transform = OpFunction %uint None %transform_fn
+%x = OpFunctionParameter %uint
+%local = OpFunctionParameter %uint
+%choose = OpLabel
+%low = OpBitwiseAnd %uint %x %seven
+%early = OpIEqual %bool %low %zero
+OpSelectionMerge %begin None
+OpBranchConditional %early %return_early %begin
+%return_early = OpLabel
+%flipped = OpBitwiseXor %uint %x %adjustment
+OpReturnValue %flipped
+%begin = OpLabel
+%remainder = OpBitwiseAnd %uint %x %three
+%limit = OpIAdd %uint %remainder %one
+OpBranch %loop
+%loop = OpLabel
+%i = OpPhi %uint %zero %begin %next_i %step
+%acc = OpPhi %uint %x %begin %next_acc %step
+%again = OpULessThan %bool %i %limit
+OpLoopMerge %done %step None
+OpBranchConditional %again %body %done
+%body = OpLabel
+%product = OpIMul %uint %acc %thirteen
+%sum_i = OpIAdd %uint %product %i
+%next_acc = OpBitwiseXor %uint %sum_i %adjustment
+OpBranch %step
+%step = OpLabel
+%next_i = OpIAdd %uint %i %one
+OpBranch %loop
+%done = OpLabel
+%result = OpIAdd %uint %acc %local
+OpReturnValue %result
+OpFunctionEnd

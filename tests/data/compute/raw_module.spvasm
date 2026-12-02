@@ -1,0 +1,54 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %compute "main" %out %unusedFragCoord
+OpEntryPoint Fragment %fragment "main" %color
+OpExecutionModeId %compute LocalSizeId %width %one %one
+OpExecutionMode %fragment OriginUpperLeft
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+%descriptor = OpDecorationGroup
+OpDecorate %descriptor DescriptorSet 1
+OpDecorate %descriptor Binding 2
+OpGroupDecorate %descriptor %out
+OpDecorate %color Location 0
+OpDecorate %unusedFragCoord BuiltIn FragCoord
+OpDecorate %width SpecId 7
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%vec = OpTypeVector %float 4
+%block = OpTypeStruct %uint
+%buffer = OpTypePointer StorageBuffer %block
+%uint_ptr = OpTypePointer StorageBuffer %uint
+%output = OpTypePointer Output %vec
+%input = OpTypePointer Input %vec
+%entry = OpTypeFunction %void
+%unary = OpTypeFunction %uint %uint
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%width = OpSpecConstant %uint 4
+%value = OpSpecConstantOp %uint IMul %width %two
+%white = OpConstant %float 1
+%rgba = OpConstantComposite %vec %white %white %white %white
+%out = OpVariable %buffer StorageBuffer
+%color = OpVariable %output Output
+%unusedFragCoord = OpVariable %input Input
+%compute = OpFunction %void None %entry
+%compute_label = OpLabel
+%r = OpFunctionCall %uint %helper %value
+%p = OpAccessChain %uint_ptr %out %zero
+OpStore %p %r
+OpReturn
+OpFunctionEnd
+%fragment = OpFunction %void None %entry
+%fragment_label = OpLabel
+OpStore %color %rgba
+OpReturn
+OpFunctionEnd
+%helper = OpFunction %uint None %unary
+%arg = OpFunctionParameter %uint
+%helper_label = OpLabel
+%result = OpIAdd %uint %arg %one
+OpReturnValue %result
+OpFunctionEnd

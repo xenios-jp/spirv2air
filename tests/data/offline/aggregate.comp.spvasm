@@ -14,6 +14,7 @@ OpMemberDecorate %cell 0 RowMajor
 OpMemberDecorate %cell 1 Offset 48
 OpDecorate %output DescriptorSet 0
 OpDecorate %output Binding 6
+OpDecorate %output Restrict
 %void = OpTypeVoid
 %uint = OpTypeInt 32 0
 %float = OpTypeFloat 32

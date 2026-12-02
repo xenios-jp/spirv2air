@@ -1,0 +1,56 @@
+; Emit a nested interface block with a base Location and two matrix columns.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %vertex %position %varyings
+OpDecorate %vertex BuiltIn VertexIndex
+OpDecorate %position BuiltIn Position
+OpDecorate %interface Block
+OpDecorate %varyings Location 0
+OpMemberDecorate %interface 0 NoPerspective
+OpMemberDecorate %interface 1 Flat
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%float2 = OpTypeVector %float 2
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%matrix = OpTypeMatrix %float2 2
+%coords = OpTypeStruct %matrix
+%interface = OpTypeStruct %coords %uint
+%minus = OpConstant %float -1
+%zero = OpConstant %float 0
+%half = OpConstant %float 0.5
+%one = OpConstant %float 1
+%three = OpConstant %float 3
+%base = OpConstant %uint 23
+%xs = OpConstantComposite %float3 %minus %three %minus
+%ys = OpConstantComposite %float3 %minus %minus %three
+%in_uint = OpTypePointer Input %uint
+%out_pos = OpTypePointer Output %float4
+%out_interface = OpTypePointer Output %interface
+%fn = OpTypeFunction %void
+%vertex = OpVariable %in_uint Input
+%position = OpVariable %out_pos Output
+%varyings = OpVariable %out_interface Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%index = OpLoad %uint %vertex
+%x = OpVectorExtractDynamic %float %xs %index
+%y = OpVectorExtractDynamic %float %ys %index
+%p = OpCompositeConstruct %float4 %x %y %half %one
+%position_alias = OpCopyObject %out_pos %position
+OpStore %position_alias %p
+%x1 = OpFAdd %float %x %one
+%y1 = OpFAdd %float %y %one
+%u = OpFMul %float %x1 %half
+%v = OpFMul %float %y1 %half
+%first = OpCompositeConstruct %float2 %u %v
+%reflected = OpFSub %float %one %u
+%second = OpCompositeConstruct %float2 %reflected %v
+%coordinates = OpCompositeConstruct %matrix %first %second
+%nested = OpCompositeConstruct %coords %coordinates
+%id = OpIAdd %uint %index %base
+%varying_value = OpCompositeConstruct %interface %nested %id
+OpStore %varyings %varying_value
+OpReturn
+OpFunctionEnd

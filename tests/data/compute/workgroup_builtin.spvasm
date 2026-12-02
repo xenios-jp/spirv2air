@@ -1,0 +1,17 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %entry "kernel"
+OpExecutionMode %entry LocalSize 1 1 1
+OpDecorate %width SpecId 1
+OpDecorate %size BuiltIn WorkgroupSize
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%fn = OpTypeFunction %void
+%one = OpConstant %uint 1
+%width = OpSpecConstant %uint 4
+%size = OpSpecConstantComposite %uint3 %width %one %one
+%entry = OpFunction %void None %fn
+%label = OpLabel
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,79 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %output %group_id
+OpExecutionMode %main LocalSize 1 1 1
+%group = OpDecorationGroup
+OpDecorate %group SpecId 7
+OpGroupDecorate %group %enabled
+OpDecorate %signed SpecId 3
+OpDecorate %floating SpecId 5
+OpDecorate %number SpecId 11
+OpDecorate %size SpecId 21
+OpDecorate %unused SpecId 31
+OpDecorate %group_id BuiltIn WorkgroupId
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 0
+OpDecorate %array ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+%void = OpTypeVoid
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%float = OpTypeFloat 32
+%uint3 = OpTypeVector %uint 3
+%fn = OpTypeFunction %void
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%four = OpConstant %uint 4
+%five = OpConstant %uint 5
+%six = OpConstant %uint 6
+%enabled = OpSpecConstantFalse %bool
+%signed = OpSpecConstant %int -17
+%floating = OpSpecConstant %float -0.0
+%number = OpSpecConstant %uint 4
+%size = OpSpecConstant %uint 2
+%unused = OpSpecConstantTrue %bool
+%folded = OpSpecConstantOp %uint IMul %size %two
+%array = OpTypeArray %uint %six
+%block = OpTypeStruct %array
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_value = OpTypePointer StorageBuffer %uint
+%ptr_group = OpTypePointer Input %uint3
+%output = OpVariable %ptr_block StorageBuffer
+%group_id = OpVariable %ptr_group Input
+%main = OpFunction %void None %fn
+%entry = OpLabel
+OpSelectionMerge %join None
+OpBranchConditional %enabled %on %off
+%on = OpLabel
+%on_ptr = OpAccessChain %ptr_value %output %zero %zero
+%on_old = OpAtomicIAdd %uint %on_ptr %one %zero %one
+OpBranch %join
+%off = OpLabel
+%off_ptr = OpAccessChain %ptr_value %output %zero %one
+%off_old = OpAtomicIAdd %uint %off_ptr %one %zero %one
+OpBranch %join
+%join = OpLabel
+%id = OpLoad %uint3 %group_id
+%x = OpCompositeExtract %uint %id 0
+%first = OpIEqual %bool %x %zero
+OpSelectionMerge %exit None
+OpBranchConditional %first %store %exit
+%store = OpLabel
+%number_ptr = OpAccessChain %ptr_value %output %zero %two
+%signed_ptr = OpAccessChain %ptr_value %output %zero %three
+%floating_ptr = OpAccessChain %ptr_value %output %zero %four
+%folded_ptr = OpAccessChain %ptr_value %output %zero %five
+%signed_bits = OpBitcast %uint %signed
+%floating_bits = OpBitcast %uint %floating
+OpStore %number_ptr %number
+OpStore %signed_ptr %signed_bits
+OpStore %floating_ptr %floating_bits
+OpStore %folded_ptr %folded
+OpBranch %exit
+%exit = OpLabel
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,49 @@
+; Immediate data with a gap in the layout and a separate storage buffer length table.
+               OpCapability Shader
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %4 "main" %10 %16
+               OpExecutionMode %4 LocalSize 1 1 1
+               OpDecorate %_runtimearr_uint ArrayStride 4
+               OpDecorate %_struct_8 Block
+               OpMemberDecorate %_struct_8 0 Offset 0
+               OpDecorate %10 Binding 0
+               OpDecorate %10 DescriptorSet 0
+               OpDecorate %_struct_14 Block
+               OpMemberDecorate %_struct_14 0 Offset 0
+               OpMemberDecorate %_struct_14 1 Offset 16
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+%_runtimearr_uint = OpTypeRuntimeArray %uint
+  %_struct_8 = OpTypeStruct %_runtimearr_uint
+%_ptr_StorageBuffer__struct_8 = OpTypePointer StorageBuffer %_struct_8
+         %10 = OpVariable %_ptr_StorageBuffer__struct_8 StorageBuffer
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+     %v2uint = OpTypeVector %uint 2
+ %_struct_14 = OpTypeStruct %uint %v2uint
+%_ptr_PushConstant__struct_14 = OpTypePointer PushConstant %_struct_14
+         %16 = OpVariable %_ptr_PushConstant__struct_14 PushConstant
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_1 = OpConstant %int 1
+     %uint_0 = OpConstant %uint 0
+    %uint_10 = OpConstant %uint 10
+     %uint_1 = OpConstant %uint 1
+%_ptr_StorageBuffer_uint = OpTypePointer StorageBuffer %uint
+          %4 = OpFunction %void None %3
+          %5 = OpLabel
+         %18 = OpAccessChain %_ptr_PushConstant_uint %16 %int_0
+         %19 = OpLoad %uint %18
+         %22 = OpAccessChain %_ptr_PushConstant_uint %16 %int_1 %uint_0
+         %23 = OpLoad %uint %22
+         %25 = OpIMul %uint %23 %uint_10
+         %27 = OpAccessChain %_ptr_PushConstant_uint %16 %int_1 %uint_1
+         %28 = OpLoad %uint %27
+         %29 = OpIAdd %uint %25 %28
+         %30 = OpArrayLength %uint %10 0
+         %33 = OpIAdd %uint %29 %30
+         %35 = OpAccessChain %_ptr_StorageBuffer_uint %10 %int_0 %19
+               OpStore %35 %33
+               OpReturn
+               OpFunctionEnd

@@ -35,13 +35,16 @@ std::vector<uint32_t> readWords(const char* path) {
 struct Context {
   id<MTLDevice> device;
   id<MTLCommandQueue> queue;
+  uint16_t minOsMajor = 0, minOsMinor = 0;
 };
 
 id<MTLComputePipelineState> makePipeline(const Context& c, const char* test, const char* path,
-                                         const spirv2air::Options& options, NSUInteger localThreads,
+                                         spirv2air::Options options, NSUInteger localThreads,
                                          int* bufferSizeSlot = nullptr) {
+  options.minOsMajor = c.minOsMajor;
+  options.minOsMinor = c.minOsMinor;
   std::vector<uint32_t> words = readWords(path);
-  spirv2air::Result r = spirv2air::translate(words.data(), words.size(), options);
+  auto r = spirv2air::translate(words.data(), words.size(), options);
   if (!r.ok()) return fprintf(stderr, "%s: translate failed: %s\n", test, r.error.c_str()), nil;
   if (bufferSizeSlot) *bufferSizeSlot = r.bufferSizeBuffer;
   NSError* error = nil;
@@ -793,6 +796,29 @@ bool testAtomicExtra(const Context& c, const char* path) {
     for (unsigned k = 0; k < 9; ++k)
       check(o[space * 9 + k] == want[k], test, "old/new value", space * 9 + k, o[space * 9 + k], want[k]);
   }
+  return true;
+}
+
+bool testRawModule(const Context& c, const char* path, bool inlineFunctions) {
+  const char* test = inlineFunctions ? "raw module (inline)" : "raw module (retained helper)";
+  spirv2air::Options options;
+  options.entryPoint = "main";
+  options.executionModel = spirv2air::ExecutionModel::GLCompute;
+  options.bindings = {{1, 2, 0}};
+  options.inlineFunctions = inlineFunctions;
+  auto pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+  uint32_t zero = 0;
+  auto out = makeBuffer(c, &zero, sizeof(zero));
+  auto commands = [c.queue commandBuffer];
+  auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:out offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+  const auto result = *static_cast<const uint32_t*>(out.contents);
+  check(result == 9, test, "helper with specialized default", 0, result, 9);
   return true;
 }
 
@@ -1548,10 +1574,10 @@ bool testTexelFetchDimensions(const Context& c, const char* file) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 49)
+  if (argc != 50)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv storage_cube.spv storage_dimensions.spv packed_texel_buffer.spv texel_fetch_dimensions.spv volatile_image_copy.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
+                           "tables.spv lanes.spv raw_module.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv storage_cube.spv storage_dimensions.spv packed_texel_buffer.spv texel_fetch_dimensions.spv volatile_image_copy.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
                            "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
                            "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv storage_buffer_array.spv descriptor_alias.spv uniform_buffer_array.spv array_length.spv buffer_copy.spv variable_pointers.spv storage.spv formatless_storage.spv\n"),
            2;
@@ -1573,15 +1599,17 @@ int main(int argc, char** argv) {
     ran = testStrictMul(c, argv[13], true) && ran;
     ran = testTables(c, argv[14]) && ran;
     ran = testLanes(c, argv[15]) && ran;
-    ran = testComputeWords(c, argv[16], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
-    ran = testComputeWords(c, argv[17], "half arithmetic", 1,
+    ran = testRawModule(c, argv[16], true) && ran;
+    ran = testRawModule(c, argv[16], false) && ran;
+    ran = testComputeWords(c, argv[17], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
+    ran = testComputeWords(c, argv[18], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
-    ran = testFormatlessStorage(c, argv[18], "aliased storage texture views") && ran;
-    ran = testStorageCube(c, argv[19]) && ran;
-    ran = testStorageDimensions(c, argv[20]) && ran;
-    ran = testPackedTexelBuffer(c, argv[21]) && ran;
-    ran = testTexelFetchDimensions(c, argv[22]) && ran;
-    ran = testVolatileImageRead(c, argv[23]) && ran;
+    ran = testFormatlessStorage(c, argv[19], "aliased storage texture views") && ran;
+    ran = testStorageCube(c, argv[20]) && ran;
+    ran = testStorageDimensions(c, argv[21]) && ran;
+    ran = testPackedTexelBuffer(c, argv[22]) && ran;
+    ran = testTexelFetchDimensions(c, argv[23]) && ran;
+    ran = testVolatileImageRead(c, argv[24]) && ran;
     ran = testComputeWords(c, argv[argc - 25], "replicated composites", 1, {14, 60, 22, 22}) && ran;
     ran = testComputeWords(c, argv[argc - 24], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
     ran = testHlslCounter(c, argv[argc - 23]) && ran;
@@ -1611,6 +1639,12 @@ int main(int argc, char** argv) {
     ran = testVariablePointers(c, argv[argc - 3]) && ran;
     ran = testStorageTextures(c, argv[argc - 2]) && ran;
     ran = testFormatlessStorage(c, argv[argc - 1], "formatless storage textures") && ran;
+
+    const Context minimumTarget{device, c.queue, 10, 15};
+    ran = testRawModule(minimumTarget, argv[16], false) && ran;
+    ran = testAtomics(minimumTarget, argv[3]) && ran;
+    for (unsigned family = 0; family < 3; ++family)
+      ran = testCoverage(minimumTarget, argv[9 + family], family) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

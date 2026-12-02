@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 static uint32_t number(const std::string& text) {
@@ -43,6 +44,15 @@ static spirv2air::HalfPackingRounding halfRounding(const std::string& value) {
   if (value == "rne") return spirv2air::HalfPackingRounding::NearestEven;
   if (value == "rtz") return spirv2air::HalfPackingRounding::TowardZero;
   throw std::runtime_error("unknown half packing rounding: " + value);
+}
+
+static spirv2air::ExecutionModel executionModel(std::string_view value) {
+  using Model = spirv2air::ExecutionModel;
+  if (value == "vertex") return Model::Vertex;
+  if (value == "tess-eval") return Model::TessellationEvaluation;
+  if (value == "fragment") return Model::Fragment;
+  if (value == "compute") return Model::GLCompute;
+  throw std::runtime_error("unknown execution model: " + std::string(value));
 }
 
 // Batch rows: <source-key> <stage> <variant> <SPIR-V path>.
@@ -91,22 +101,28 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "--version") { std::puts(spirv2air::kVersion); return 0; }
   if (argc == 2 && std::string(argv[1]) == "--help") {
     std::puts(
-        "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [--buffer SET:BINDING:INDEX] [--texture SET:BINDING:INDEX] [--sampler SET:BINDING:INDEX] "
-        "[--push-constant INDEX] [--direct-bindings] [--no-jump-thread] [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--platform macos|ios|ios-simulator] [--min-os MAJOR[.MINOR]] [--half-packing-rounding rne|rtz] [--framebuffer-fetch-mask MASK]");
-    std::puts("       spirv2air_cli --manifest INPUT.txt OUTPUT_DIR [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz]\n       spirv2air_cli INPUT.txt OUTPUT_DIR (legacy batch form)");
+        "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [--buffer SET:BINDING:INDEX] [--texture SET:BINDING:INDEX] "
+        "[--sampler SET:BINDING:INDEX] [--direct-bindings] [--direct-graphics] "
+        "[--entry-point NAME] [--execution-model vertex|tess-eval|fragment|compute] "
+        "[--push-constant INDEX] [--no-jump-thread] [--inline-functions|--no-inline-functions] [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--platform macos|ios|ios-simulator] [--min-os MAJOR[.MINOR]] [--half-packing-rounding rne|rtz] [--framebuffer-fetch-mask MASK]");
+    std::puts("       spirv2air_cli --manifest INPUT.txt OUTPUT_DIR [--function-constant-set SET] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz] [--inline-functions|--no-inline-functions]\n       spirv2air_cli INPUT.txt OUTPUT_DIR (legacy batch form)");
     return 0;
   }
   if (argc < 3) { std::fprintf(stderr, "usage: spirv2air_cli INPUT.spv OUTPUT.metallib [options]; see --help\n"); return 2; }
   try {
     if (std::string(argv[1]) == "--manifest") {
       spirv2air::Options opts;
-      for (int i = 4; i < argc; i += 2) {
+      for (int i = 4; i < argc; ++i) {
         std::string flag = argv[i];
-        if (i + 1 >= argc) throw std::runtime_error("missing argument: " + flag);
-        if (flag == "--half-packing-rounding") opts.halfPackingRounding = halfRounding(argv[i + 1]);
-        else if (flag == "--function-constant-set") opts.graphics.functionConstantSet = int32_t(number(argv[i + 1]));
-        else if (flag == "--storage-buffer") opts.graphics.storageBuffers.push_back(storageSlot(argv[i + 1]));
-        else throw std::runtime_error("--manifest accepts [--function-constant-set N] [--storage-buffer SET:BINDING:OFFSET] [--half-packing-rounding rne|rtz]");
+        if (flag == "--inline-functions" || flag == "--no-inline-functions") {
+          opts.inlineFunctions = flag == "--inline-functions";
+          continue;
+        }
+        if (++i >= argc) throw std::runtime_error("missing argument: " + flag);
+        if (flag == "--half-packing-rounding") opts.halfPackingRounding = halfRounding(argv[i]);
+        else if (flag == "--function-constant-set") opts.graphics.functionConstantSet = int32_t(number(argv[i]));
+        else if (flag == "--storage-buffer") opts.graphics.storageBuffers.push_back(storageSlot(argv[i]));
+        else throw std::runtime_error("unsupported --manifest option: " + flag);
       }
       return manifest(argv[2], argv[3], opts);
     }
@@ -116,9 +132,16 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i) {
       std::string flag = argv[i];
       if (flag == "--no-jump-thread") opts.jumpThread = false;
-      else if (flag == "--direct-bindings") opts.directBindings = true;
+      else if (flag == "--inline-functions") opts.inlineFunctions = true;
+      else if (flag == "--no-inline-functions") opts.inlineFunctions = false;
+      else if (flag == "--direct-bindings") {
+        if (opts.graphicsBindingMode == spirv2air::GraphicsBindingMode::ArgumentBuffers)
+          opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::DirectFragmentResources;
+      } else if (flag == "--direct-graphics") opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::Direct;
+      else if (flag == "--entry-point" && i + 1 < argc) opts.entryPoint = argv[++i];
+      else if (flag == "--execution-model" && i + 1 < argc) opts.executionModel = executionModel(argv[++i]);
       else if (flag == "--half-packing-rounding" && i + 1 < argc) opts.halfPackingRounding = halfRounding(argv[++i]);
- else if (flag == "--storage-buffer" && i + 1 < argc) opts.graphics.storageBuffers.push_back(storageSlot(argv[++i]));
+      else if (flag == "--storage-buffer" && i + 1 < argc) opts.graphics.storageBuffers.push_back(storageSlot(argv[++i]));
       else if (flag == "--function-constant-set" && i + 1 < argc) opts.graphics.functionConstantSet = int32_t(number(argv[++i]));
       else if (flag == "--framebuffer-fetch-mask" && i + 1 < argc) opts.graphics.framebufferFetchMask = uint32_t(number(argv[++i]));
       else if (flag == "--function-constant" && i + 1 < argc) {
@@ -145,7 +168,8 @@ int main(int argc, char** argv) {
         if (major > 0xffff || minor > 0xffff) throw std::runtime_error("OS version is too large");
         opts.minOsMajor = uint16_t(major);
         opts.minOsMinor = uint16_t(minor);
-      } else if ((flag == "--buffer" || flag == "--texture" || flag == "--sampler" || flag == "--push-constant") && i + 1 < argc) {
+      } else if ((flag == "--buffer" || flag == "--texture" || flag == "--sampler" || flag == "--push-constant") &&
+                 i + 1 < argc) {
         std::string value = argv[++i];
         if (flag == "--push-constant") {
           auto index = number(value);

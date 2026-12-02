@@ -1,0 +1,103 @@
+; Two storage buffers share the ordered region, while a third is accessed outside it.
+               OpCapability Shader
+               OpCapability FragmentShaderPixelInterlockEXT
+               OpExtension "SPV_EXT_fragment_shader_interlock"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %ordered "ordered" %position %token %counts %trace %scratch
+               OpEntryPoint Fragment %outside "outside" %position %token %counts %trace
+               OpExecutionMode %ordered OriginUpperLeft
+               OpExecutionMode %ordered PixelInterlockOrderedEXT
+               OpExecutionMode %outside OriginUpperLeft
+               OpExecutionMode %outside PixelInterlockOrderedEXT
+               OpDecorate %position BuiltIn FragCoord
+               OpDecorate %token Location 0
+               OpDecorate %token Flat
+               OpDecorate %words ArrayStride 4
+               OpDecorate %buffer Block
+               OpMemberDecorate %buffer 0 Offset 0
+               OpMemberDecorate %buffer 0 Coherent
+               OpDecorate %counts DescriptorSet 0
+               OpDecorate %counts Binding 2
+               OpDecorate %trace DescriptorSet 1
+               OpDecorate %trace Binding 4
+               OpDecorate %scratch DescriptorSet 0
+               OpDecorate %scratch Binding 6
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+       %true = OpConstantTrue %bool
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %float = OpTypeFloat 32
+        %u0 = OpConstant %uint 0
+        %u1 = OpConstant %uint 1
+        %u2 = OpConstant %uint 2
+        %u3 = OpConstant %uint 3
+        %u4 = OpConstant %uint 4
+        %u7 = OpConstant %uint 7
+       %u10 = OpConstant %uint 10
+     %float4 = OpTypeVector %float 4
+      %words = OpTypeRuntimeArray %uint
+     %buffer = OpTypeStruct %words
+    %pos_ptr = OpTypePointer Input %float4
+  %token_ptr = OpTypePointer Input %uint
+    %buf_ptr = OpTypePointer StorageBuffer %buffer
+   %word_ptr = OpTypePointer StorageBuffer %uint
+   %position = OpVariable %pos_ptr Input
+      %token = OpVariable %token_ptr Input
+     %counts = OpVariable %buf_ptr StorageBuffer
+      %trace = OpVariable %buf_ptr StorageBuffer
+   %scratch = OpVariable %buf_ptr StorageBuffer
+    %ordered = OpFunction %void None %fn
+      %entry = OpLabel
+  %coord_all = OpLoad %float4 %position
+    %coord_x = OpCompositeExtract %float %coord_all 0
+    %pixel_x = OpConvertFToU %uint %coord_x
+   %draw_id  = OpLoad %uint %token
+  %draw_base = OpIMul %uint %draw_id %u4
+%scratch_idx = OpIAdd %uint %draw_base %pixel_x
+%scratch_ptr = OpAccessChain %word_ptr %scratch %u0 %scratch_idx
+  %scaled_id = OpIMul %uint %draw_id %u10
+ %scratch_in = OpIAdd %uint %scaled_id %pixel_x
+               OpStore %scratch_ptr %scratch_in
+               OpSelectionMerge %joined None
+               OpBranchConditional %true %interlocked %joined
+%interlocked = OpLabel
+               OpBeginInvocationInterlockEXT
+      %call0 = OpFunctionCall %void %update
+               OpEndInvocationInterlockEXT
+               OpBranch %joined
+     %joined = OpLabel
+%scratch_tmp = OpLoad %uint %scratch_ptr
+%scratch_out = OpIAdd %uint %scratch_tmp %u7
+               OpStore %scratch_ptr %scratch_out
+               OpReturn
+               OpFunctionEnd
+    %outside = OpFunction %void None %fn
+     %entry1 = OpLabel
+    %outside_ptr = OpAccessChain %word_ptr %counts %u0 %u0
+   %outside_copy = OpCopyObject %word_ptr %outside_ptr
+               OpStore %outside_copy %u0
+               OpBeginInvocationInterlockEXT
+      %call1 = OpFunctionCall %void %update
+               OpEndInvocationInterlockEXT
+               OpReturn
+               OpFunctionEnd
+     %update = OpFunction %void None %fn
+     %entry2 = OpLabel
+        %pos = OpLoad %float4 %position
+          %x = OpCompositeExtract %float %pos 0
+      %index = OpConvertFToU %uint %x
+         %id = OpLoad %uint %token
+   %count_at = OpAccessChain %word_ptr %counts %u0 %index
+   %trace_at = OpAccessChain %word_ptr %trace %u0 %index
+      %count = OpLoad %uint %count_at
+        %acc = OpLoad %uint %trace_at
+     %scaled = OpIMul %uint %acc %u3
+       %pair = OpIMul %uint %count %u2
+     %weight = OpIAdd %uint %pair %id
+       %next = OpIAdd %uint %scaled %weight
+ %next_count = OpIAdd %uint %count %u1
+               OpStore %trace_at %next
+               OpStore %count_at %next_count
+               OpReturn
+               OpFunctionEnd

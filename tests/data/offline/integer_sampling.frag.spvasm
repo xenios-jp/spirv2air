@@ -1,0 +1,64 @@
+; Sample and gather from signed and unsigned textures using one nearest sampler.
+; Preserve the high unsigned value by copying its bits to the signed render target.
+OpCapability Shader
+OpCapability ImageGatherExtended
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %pixel
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %signed_texture DescriptorSet 0
+OpDecorate %signed_texture Binding 0
+OpDecorate %unsigned_texture DescriptorSet 0
+OpDecorate %unsigned_texture Binding 1
+OpDecorate %nearest DescriptorSet 0
+OpDecorate %nearest Binding 2
+OpDecorate %pixel Location 0
+OpDecorate %g SpecId 3
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%i2 = OpTypeVector %int 2
+%i4 = OpTypeVector %int 4
+%u4 = OpTypeVector %uint 4
+%float = OpTypeFloat 32
+%f2 = OpTypeVector %float 2
+%zero = OpConstant %float 0
+%half = OpConstant %float 0.5
+%uv = OpConstantComposite %f2 %half %half
+%offset = OpConstantNull %i2
+%g = OpSpecConstant %int 1
+%a = OpConstant %int 3
+%itex = OpTypeImage %int 2D 0 0 0 1 Unknown
+%utex = OpTypeImage %uint 2D 0 0 0 1 Unknown
+%isampled = OpTypeSampledImage %itex
+%usampled = OpTypeSampledImage %utex
+%sampler = OpTypeSampler
+%iptr = OpTypePointer UniformConstant %itex
+%uptr = OpTypePointer UniformConstant %utex
+%sptr = OpTypePointer UniformConstant %sampler
+%optr = OpTypePointer Output %i4
+%signed_texture = OpVariable %iptr UniformConstant
+%unsigned_texture = OpVariable %uptr UniformConstant
+%nearest = OpVariable %sptr UniformConstant
+%pixel = OpVariable %optr Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%i = OpLoad %itex %signed_texture
+%u = OpLoad %utex %unsigned_texture
+%s = OpLoad %sampler %nearest
+%si = OpSampledImage %isampled %i %s
+%su = OpSampledImage %usampled %u %s
+%isamp = OpImageSampleExplicitLod %i4 %si %uv Lod %zero
+%igather = OpImageGather %i4 %si %uv %g ConstOffset %offset
+%usamp = OpImageSampleExplicitLod %u4 %su %uv Lod %zero
+%ugather = OpImageGather %u4 %su %uv %a ConstOffset %offset
+%x = OpCompositeExtract %int %isamp 0
+%y = OpCompositeExtract %int %igather 1
+%uz = OpCompositeExtract %uint %usamp 0
+%uw = OpCompositeExtract %uint %ugather 2
+%z = OpBitcast %int %uz
+%w = OpBitcast %int %uw
+%out = OpCompositeConstruct %i4 %x %y %z %w
+OpStore %pixel %out
+OpReturn
+OpFunctionEnd

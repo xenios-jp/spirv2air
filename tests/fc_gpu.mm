@@ -6,12 +6,14 @@
 //    does; the constant is then undefined), while the plain function from newFunctionWithName: cannot be used in one;
 //  - values given by name, and by index, reach the shader, and two specializations of one library differ;
 //  - a constant that is given but not declared (binding 1) is ignored.
-// usage: fc_gpu <fetchstate.frag.spv>
+// The second input tests general SPIR-V scalar specialization.
 #import <Metal/Metal.h>
 
 #include <spirv2air.h>
 
+#include <array>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <vector>
 
@@ -49,11 +51,106 @@ struct U4 {
   uint32_t v[4];
 };
 
+void verifySpirvSpecialization(id<MTLDevice> device, id<MTLCommandQueue> queue, const char* path) {
+  using spirv2air::FunctionConstantType;
+  const auto words = readWords(path);
+  const std::array<uint32_t, 4> ids = {3, 5, 7, 11};
+  const std::array<FunctionConstantType, 4> types = {
+      FunctionConstantType::Int32, FunctionConstantType::Float32,
+      FunctionConstantType::Bool, FunctionConstantType::UInt32};
+  const std::array<uint32_t, 4> defaults = {uint32_t(-17), 0x80000000u, 0, 4};
+  const std::array<MTLDataType, 4> metalTypes = {MTLDataTypeInt, MTLDataTypeFloat, MTLDataTypeBool, MTLDataTypeUInt};
+  for (uint16_t minOS : {10, 14}) {
+    spirv2air::Options options;
+    options.bindings = {{0, 0, 0}};
+    options.useMetalFunctionConstants = true;
+    options.minOsMajor = minOS;
+    options.minOsMinor = minOS == 10 ? 15 : 0;
+    const auto program = spirv2air::translate(words.data(), words.size(), options);
+    CHECK(program.ok(), "SPIR-V function constants: %s", program.error.c_str());
+    if (!program.ok()) continue;
+    const auto& constants = program.functionConstants;
+    CHECK(constants.size() == ids.size(), "reflected %zu AIR function constants", constants.size());
+    if (constants.size() != ids.size()) continue;
+    bool matchingTypes = true;
+    for (size_t i = 0; i < ids.size(); ++i) {
+      const bool match = constants[i].specId == ids[i] && constants[i].type == types[i];
+      CHECK(match, "invalid type or index for SpecId %u", ids[i]);
+      matchingTypes &= match;
+    }
+    if (!matchingTypes) continue;
+    uint32_t floatBits;
+    std::memcpy(&floatBits, &constants[1].defaultValue.f32, sizeof(floatBits));
+    const std::array<uint32_t, 4> reflectedDefaults = {
+        static_cast<uint32_t>(constants[0].defaultValue.i32),
+        floatBits, constants[2].defaultValue.boolean, constants[3].defaultValue.u32};
+    CHECK(reflectedDefaults == defaults, "AIR function constant defaults");
+    auto data = dispatch_data_create(program.metallib.data(), program.metallib.size(), nullptr,
+                                     DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    NSError* error = nil;
+    id<MTLLibrary> lib = [device newLibraryWithData:data error:&error];
+    CHECK(lib, "load SPIR-V function constant library: %s", error.description.UTF8String);
+    if (!lib) continue;
+    id<MTLFunction> generic = [lib newFunctionWithName:@"main"];
+    const auto metalReflection = generic.functionConstantsDictionary;
+    CHECK(metalReflection.count == ids.size(), "Metal reflected %lu function constants",
+          (unsigned long)metalReflection.count);
+    for (size_t i = 0; i < ids.size(); ++i) {
+      auto* reflected = metalReflection[[NSString stringWithFormat:@"spirv2air_fc_%u", ids[i]]];
+      CHECK(reflected && reflected.index == ids[i] && reflected.type == metalTypes[i],
+            "bad Metal reflection for SpecId %u", ids[i]);
+    }
+    id<MTLBuffer> output = [device newBufferWithLength:6 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    for (bool enabled : {false, true}) {
+      const std::array<uint32_t, 4> bits =
+          enabled ? std::array<uint32_t, 4>{17, 0x3f800000u, 1, 29} : defaults;
+      auto* values = [MTLFunctionConstantValues new];
+      if (!enabled) {
+        [values setConstantValue:&constants[0].defaultValue.i32 type:MTLDataTypeInt atIndex:ids[0]];
+        [values setConstantValue:&constants[1].defaultValue.f32 type:MTLDataTypeFloat atIndex:ids[1]];
+        [values setConstantValue:&constants[2].defaultValue.boolean type:MTLDataTypeBool atIndex:ids[2]];
+        [values setConstantValue:&constants[3].defaultValue.u32 type:MTLDataTypeUInt atIndex:ids[3]];
+      }
+      for (size_t i = 0; enabled && i < ids.size(); ++i) {
+        if (metalTypes[i] == MTLDataTypeBool) {
+          const bool value = bits[i] != 0;
+          [values setConstantValue:&value type:metalTypes[i] atIndex:ids[i]];
+        } else {
+          [values setConstantValue:&bits[i] type:metalTypes[i] atIndex:ids[i]];
+        }
+      }
+      id<MTLFunction> function = [lib newFunctionWithName:@"main" constantValues:values error:&error];
+      CHECK(function, "specialize a SPIR-V function: %s", error.description.UTF8String);
+      if (!function) continue;
+      id<MTLComputePipelineState> pipeline = [device newComputePipelineStateWithFunction:function error:&error];
+      CHECK(pipeline, "compile a specialized SPIR-V function: %s", error.description.UTF8String);
+      if (!pipeline) continue;
+
+      std::memset(output.contents, 0, output.length);
+      id<MTLCommandBuffer> command = [queue commandBuffer];
+      id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+      [encoder setComputePipelineState:pipeline];
+      [encoder setBuffer:output offset:0 atIndex:0];
+      [encoder dispatchThreadgroups:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+      [encoder endEncoding];
+      [command commit];
+      [command waitUntilCompleted];
+      CHECK(command.status == MTLCommandBufferStatusCompleted, "dispatch: %s", command.error.description.UTF8String);
+      const std::array<uint32_t, 6> expected = {enabled ? 64u : 0u, enabled ? 0u : 64u, bits[3], bits[0], bits[1], 4};
+      const auto* actual = static_cast<const uint32_t*>(output.contents);
+      // Each branch updates its own counter. The counter for the disabled branch must stay zero.
+      CHECK(!std::memcmp(expected.data(), actual, sizeof(expected)),
+            "macOS target %u toggle %d: branch counts (%u, %u), values (%u, %u, %u, %u)",
+            minOS, enabled, actual[0], actual[1], actual[2], actual[3], actual[4], actual[5]);
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, const char** argv) {
   @autoreleasepool {
-    if (argc != 2) return fprintf(stderr, "usage: fc_gpu <fetchstate.frag.spv>\n"), 2;
+    if (argc != 3) return fprintf(stderr, "usage: fc_gpu <fetchstate.frag.spv> <specialization.comp.spv>\n"), 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return fprintf(stderr, "no Metal device\n"), 1;
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -64,6 +161,7 @@ int main(int argc, const char** argv) {
     std::vector<uint32_t> words = readWords(argv[1]);
     spirv2air::Options options;
     options.graphics.functionConstantSet = 9;
+    options.inlineFunctions = false;
     spirv2air::Result r = spirv2air::translate(words.data(), words.size(), options);
     if (!r.ok()) return fprintf(stderr, "translate failed: %s\n", r.error.c_str()), 1;
     // The option is off by default: the same module is rejected.
@@ -196,6 +294,7 @@ int main(int argc, const char** argv) {
         CHECK(px[0] == 0 && px[1] == 16777216 && px[2] == 0 && px[3] == 7, "zeros: %g %g %g %g", px[0], px[1], px[2],
               px[3]);
     }
+    verifySpirvSpecialization(device, queue, argv[2]);
     printf(failures ? "fc_gpu: %d FAILED\n" : "fc_gpu: all passed\n", failures);
     return failures ? 1 : 0;
   }

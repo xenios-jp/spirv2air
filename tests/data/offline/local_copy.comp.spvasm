@@ -1,5 +1,8 @@
-; Copy a local array into a struct member of the same type.
+; Copy a local array into a structure member. The extra capabilities are unused.
                OpCapability Shader
+               OpCapability Int8
+               OpCapability RuntimeDescriptorArray
+               OpCapability StorageImageWriteWithoutFormat
                OpMemoryModel Logical GLSL450
                OpEntryPoint GLCompute %main "main" %workgroup %output
                OpExecutionMode %main LocalSize 1 1 1

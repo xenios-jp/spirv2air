@@ -1,0 +1,58 @@
+; Gather arbitrary texels and an offset footprint from the second layer.
+OpCapability Shader
+OpCapability ImageGatherExtended
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %position %output
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 0
+OpDecorate %sampler DescriptorSet 0
+OpDecorate %sampler Binding 1
+OpDecorate %position BuiltIn FragCoord
+OpDecorate %output Location 0
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%int2 = OpTypeVector %int 2
+%float = OpTypeFloat 32
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%zero = OpConstant %int 0
+%one = OpConstant %int 1
+%four = OpConstant %int 4
+%minus_one = OpConstant %int -1
+%half = OpConstant %float 0.5
+%layer = OpConstant %float 1
+%coord = OpConstantComposite %float3 %half %half %layer
+%offset_type = OpTypeArray %int2 %four
+%a = OpConstantComposite %int2 %zero %zero
+%b = OpConstantComposite %int2 %one %zero
+%c = OpConstantComposite %int2 %zero %one
+%d = OpConstantComposite %int2 %minus_one %one
+%offsets = OpConstantComposite %offset_type %a %b %c %d
+%image_type = OpTypeImage %float 2D 0 1 0 1 Unknown
+%sampler_type = OpTypeSampler
+%sampled_type = OpTypeSampledImage %image_type
+%iptr = OpTypePointer UniformConstant %image_type
+%sptr = OpTypePointer UniformConstant %sampler_type
+%position_ptr = OpTypePointer Input %float4
+%output_ptr = OpTypePointer Output %float4
+%image = OpVariable %iptr UniformConstant
+%sampler = OpVariable %sptr UniformConstant
+%position = OpVariable %position_ptr Input
+%output = OpVariable %output_ptr Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%image_value = OpLoad %image_type %image
+%sampler_value = OpLoad %sampler_type %sampler
+%sampled = OpSampledImage %sampled_type %image_value %sampler_value
+%position_value = OpLoad %float4 %position
+%x = OpCompositeExtract %float %position_value 0
+%ix = OpConvertFToS %int %x
+%offset = OpCompositeConstruct %int2 %ix %one
+%manual = OpImageGather %float4 %sampled %coord %zero ConstOffsets %offsets
+%shifted = OpImageGather %float4 %sampled %coord %zero Offset %offset
+%sum = OpFAdd %float4 %manual %shifted
+OpStore %output %sum
+OpReturn
+OpFunctionEnd

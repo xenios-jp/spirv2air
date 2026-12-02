@@ -1,0 +1,53 @@
+; Project the coordinates before sampling signed 2D and unsigned 3D color textures.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %output
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %image2d DescriptorSet 0
+OpDecorate %image2d Binding 0
+OpDecorate %image3d DescriptorSet 0
+OpDecorate %image3d Binding 1
+OpDecorate %nearest DescriptorSet 0
+OpDecorate %nearest Binding 2
+OpDecorate %output Location 0
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%int4 = OpTypeVector %int 4
+%uint4 = OpTypeVector %uint 4
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%zero = OpConstant %float 0
+%coord = OpConstant %float 0.75
+%q = OpConstant %float 2
+%project2d = OpConstantComposite %float3 %coord %coord %q
+%project3d = OpConstantComposite %float4 %coord %coord %coord %q
+%image2d_type = OpTypeImage %int 2D 0 0 0 1 Unknown
+%image3d_type = OpTypeImage %uint 3D 0 0 0 1 Unknown
+%sampler_type = OpTypeSampler
+%sampled2d_type = OpTypeSampledImage %image2d_type
+%sampled3d_type = OpTypeSampledImage %image3d_type
+%image2d_ptr = OpTypePointer UniformConstant %image2d_type
+%image3d_ptr = OpTypePointer UniformConstant %image3d_type
+%sampler_ptr = OpTypePointer UniformConstant %sampler_type
+%output_ptr = OpTypePointer Output %int4
+%image2d = OpVariable %image2d_ptr UniformConstant
+%image3d = OpVariable %image3d_ptr UniformConstant
+%nearest = OpVariable %sampler_ptr UniformConstant
+%output = OpVariable %output_ptr Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%a = OpLoad %image2d_type %image2d
+%b = OpLoad %image3d_type %image3d
+%s = OpLoad %sampler_type %nearest
+%sampled2d = OpSampledImage %sampled2d_type %a %s
+%sampled3d = OpSampledImage %sampled3d_type %b %s
+%a_sample = OpImageSampleProjImplicitLod %int4 %sampled2d %project2d
+%b_sample = OpImageSampleProjExplicitLod %uint4 %sampled3d %project3d Lod %zero
+%b_bits = OpBitcast %int4 %b_sample
+%result = OpVectorShuffle %int4 %a_sample %b_bits 0 1 4 5
+OpStore %output %result
+OpReturn
+OpFunctionEnd

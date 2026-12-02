@@ -1,6 +1,6 @@
 # Embeddable targets, kept compatible with callers that include this file directly.
 get_filename_component(SPIRV2AIR_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-# SPIRV2AIR_BUILD_TRANSLATOR=OFF builds only the AIR libraries (airbc, mtlb) and needs no SPIRV-Headers.
+# SPIRV2AIR_BUILD_TRANSLATOR=OFF builds only the AIR libraries without SPIRV-Headers or SPIRV-Tools.
 if(NOT DEFINED SPIRV2AIR_BUILD_TRANSLATOR)
   set(SPIRV2AIR_BUILD_TRANSLATOR ON)
 endif()
@@ -40,8 +40,15 @@ if(NOT TARGET airbc)
   target_compile_features(airbc PUBLIC cxx_std_17)
 endif()
 if(SPIRV2AIR_BUILD_TRANSLATOR AND NOT TARGET spirv2air)
+  if(NOT SPIRV2AIR_SPIRV_TOOLS_TARGET)
+    if(NOT TARGET SPIRV-Tools-opt)
+      find_package(SPIRV-Tools-opt CONFIG REQUIRED)
+    endif()
+    set(SPIRV2AIR_SPIRV_TOOLS_TARGET SPIRV-Tools-opt)
+  endif()
   add_library(spirv2air STATIC
     "${SPIRV2AIR_ROOT}/src/spirv2air/translate.cpp"
+    "${SPIRV2AIR_ROOT}/src/spirv2air/prepare.cpp"
     "${SPIRV2AIR_ROOT}/src/spirv2air/mem2reg.cpp"
     "${SPIRV2AIR_ROOT}/src/spirv2air/scalarize.cpp"
     "${SPIRV2AIR_ROOT}/src/spirv2air/cse.cpp"
@@ -54,10 +61,12 @@ if(SPIRV2AIR_BUILD_TRANSLATOR AND NOT TARGET spirv2air)
     $<BUILD_INTERFACE:${SPIRV2AIR_ROOT}/src/spirv2air> $<INSTALL_INTERFACE:include/spirv2air>
     PRIVATE "${SPIRV2AIR_ROOT}/src" "${SPIRV2AIR_SPIRV_HEADERS_DIR}")
   target_compile_features(spirv2air PUBLIC cxx_std_17)
+  # Prefer the dependency's SPIRV-Tools headers so parser struct layouts match the linked library.
+  set_property(TARGET spirv2air PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
   target_compile_definitions(spirv2air PRIVATE
     $<$<BOOL:${SPIRV2AIR_ENABLE_VERIFY}>:SPIRV2AIR_ENABLE_VERIFY>
     $<$<BOOL:${SPIRV2AIR_ENABLE_DIAGNOSTICS}>:SPIRV2AIR_ENABLE_DIAGNOSTICS>)
-  target_link_libraries(spirv2air PRIVATE airbc mtlb)
+  target_link_libraries(spirv2air PRIVATE airbc mtlb ${SPIRV2AIR_SPIRV_TOOLS_TARGET})
 endif()
 foreach(name mtlb airbc spirv2air)
   if(TARGET ${name} AND NOT TARGET spirv2air::${name})

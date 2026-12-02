@@ -1,0 +1,41 @@
+; Metal treats unqualified integer fragment inputs as flat.
+               OpCapability Shader
+               OpCapability Int8
+               OpCapability StorageInputOutput16
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %in %out
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Location 0
+               OpMemberDecorate %block 1 Location 1
+               OpDecorate %out Location 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %uint2 = OpTypeVector %uint 2
+      %uint4 = OpTypeVector %uint 4
+      %uchar = OpTypeInt 8 0
+     %ushort = OpTypeInt 16 0
+     %uchar2 = OpTypeVector %uchar 2
+    %ushort2 = OpTypeVector %ushort 2
+      %block = OpTypeStruct %uchar2 %ushort2
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+     %in_ptr = OpTypePointer Input %block
+  %small_ptr = OpTypePointer Input %uchar2
+  %large_ptr = OpTypePointer Input %ushort2
+    %out_ptr = OpTypePointer Output %uint4
+         %in = OpVariable %in_ptr Input
+        %out = OpVariable %out_ptr Output
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+        %lo = OpAccessChain %small_ptr %in %zero
+        %hi = OpAccessChain %large_ptr %in %one
+     %small = OpLoad %uchar2 %lo
+     %large = OpLoad %ushort2 %hi
+       %v0 = OpUConvert %uint2 %small
+       %v1 = OpUConvert %uint2 %large
+    %color = OpVectorShuffle %uint4 %v1 %v0 0 1 2 3
+               OpStore %out %color
+               OpReturn
+               OpFunctionEnd

@@ -1,0 +1,42 @@
+               OpCapability Shader
+               OpCapability SampleRateShading
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %4 "main" %9 %gl_SamplePosition %gl_FragCoord %gl_SampleID
+               OpExecutionMode %4 OriginUpperLeft
+               OpDecorate %9 Location 0
+               OpDecorate %gl_SamplePosition BuiltIn SamplePosition
+               OpDecorate %gl_FragCoord BuiltIn FragCoord
+               OpDecorate %gl_SampleID BuiltIn SampleId
+               OpDecorate %gl_SampleID Flat
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+      %float = OpTypeFloat 32
+    %v4float = OpTypeVector %float 4
+%_ptr_Output_v4float = OpTypePointer Output %v4float
+          %9 = OpVariable %_ptr_Output_v4float Output
+    %v2float = OpTypeVector %float 2
+%_ptr_Input_v2float = OpTypePointer Input %v2float
+%gl_SamplePosition = OpVariable %_ptr_Input_v2float Input
+%_ptr_Input_v4float = OpTypePointer Input %v4float
+%gl_FragCoord = OpVariable %_ptr_Input_v4float Input
+       %uint = OpTypeInt 32 0
+     %uint_0 = OpConstant %uint 0
+%_ptr_Input_float = OpTypePointer Input %float
+        %int = OpTypeInt 32 1
+%_ptr_Input_int = OpTypePointer Input %int
+%gl_SampleID = OpVariable %_ptr_Input_int Input
+          %4 = OpFunction %void None %3
+          %5 = OpLabel
+         %13 = OpLoad %v2float %gl_SamplePosition
+         %19 = OpAccessChain %_ptr_Input_float %gl_FragCoord %uint_0
+         %20 = OpLoad %float %19
+         %21 = OpExtInst %float %1 Fract %20
+         %25 = OpLoad %int %gl_SampleID
+         %26 = OpConvertSToF %float %25
+         %27 = OpCompositeExtract %float %13 0
+         %28 = OpCompositeExtract %float %13 1
+         %29 = OpCompositeConstruct %v4float %27 %28 %21 %26
+               OpStore %9 %29
+               OpReturn
+               OpFunctionEnd

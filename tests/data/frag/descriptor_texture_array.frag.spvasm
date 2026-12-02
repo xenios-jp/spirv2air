@@ -1,0 +1,66 @@
+; Sample from a descriptor array with its size controlled by a specialization constant.
+OpCapability Shader
+OpCapability ShaderNonUniform
+OpCapability SampledImageArrayNonUniformIndexing
+OpExtension "SPV_EXT_descriptor_indexing"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %textures %other_texture %sampler %frag_coord %color %unused_texture
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %textures DescriptorSet 0
+OpDecorate %textures Binding 0
+OpDecorate %other_texture DescriptorSet 0
+OpDecorate %other_texture Binding 1
+OpDecorate %unused_texture DescriptorSet 0
+OpDecorate %unused_texture Binding 7
+OpDecorate %sampler DescriptorSet 1
+OpDecorate %sampler Binding 0
+OpDecorate %length SpecId 0
+OpDecorate %frag_coord BuiltIn FragCoord
+OpDecorate %color Location 0
+OpDecorate %offset NonUniform
+OpDecorate %element NonUniform
+OpDecorate %image NonUniform
+OpDecorate %sampled NonUniform
+%void = OpTypeVoid
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%float2 = OpTypeVector %float 2
+%float4 = OpTypeVector %float 4
+%one = OpConstant %int 1
+%half = OpConstant %float 0.5
+%uv = OpConstantComposite %float2 %half %half
+%length = OpSpecConstant %uint 10
+%image_type = OpTypeImage %float 2D 0 0 0 1 Unknown
+%images_type = OpTypeArray %image_type %length
+%sampler_type = OpTypeSampler
+%sampled_type = OpTypeSampledImage %image_type
+%images_ptr = OpTypePointer UniformConstant %images_type
+%image_ptr = OpTypePointer UniformConstant %image_type
+%sampler_ptr = OpTypePointer UniformConstant %sampler_type
+%coord_ptr = OpTypePointer Input %float4
+%color_ptr = OpTypePointer Output %float4
+%function = OpTypeFunction %void
+%textures = OpVariable %images_ptr UniformConstant
+%other_texture = OpVariable %image_ptr UniformConstant
+%unused_texture = OpVariable %image_ptr UniformConstant
+%sampler = OpVariable %sampler_ptr UniformConstant
+%frag_coord = OpVariable %coord_ptr Input
+%color = OpVariable %color_ptr Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%coord = OpLoad %float4 %frag_coord
+%x = OpCompositeExtract %float %coord 0
+%offset = OpConvertFToS %int %x
+%element = OpAccessChain %image_ptr %textures %offset
+%image = OpLoad %image_type %element
+%s = OpLoad %sampler_type %sampler
+%sampled = OpSampledImage %sampled_type %image %s
+%result = OpImageSampleImplicitLod %float4 %sampled %uv
+%other_image = OpLoad %image_type %other_texture
+%other_sampled = OpSampledImage %sampled_type %other_image %s
+%other_result = OpImageSampleImplicitLod %float4 %other_sampled %uv
+%sum = OpFAdd %float4 %result %other_result
+OpStore %color %sum
+OpReturn
+OpFunctionEnd

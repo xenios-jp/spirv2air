@@ -1,0 +1,40 @@
+               OpCapability Shader
+               OpCapability Tessellation
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint TessellationEvaluation %main "main" %cp %position
+               OpExecutionMode %main Quads
+               OpExecutionMode %main SpacingEqual
+               OpExecutionMode %main VertexOrderCw
+               OpDecorate %cp Location 0
+               OpDecorate %position BuiltIn Position
+               OpDecorate %uniform DescriptorSet 0
+               OpDecorate %uniform Binding 0
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+       %uint = OpTypeInt 32 0
+         %v4 = OpTypeVector %float 4
+       %zero = OpConstant %uint 0
+       %four = OpConstant %uint 4
+      %array = OpTypeArray %float %four
+      %block = OpTypeStruct %float
+    %inArray = OpTypePointer Input %array
+    %inFloat = OpTypePointer Input %float
+     %outVec = OpTypePointer Output %v4
+    %ubBlock = OpTypePointer Uniform %block
+    %ubFloat = OpTypePointer Uniform %float
+         %cp = OpVariable %inArray Input
+   %position = OpVariable %outVec Output
+    %uniform = OpVariable %ubBlock Uniform
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+      %cpPtr = OpAccessChain %inFloat %cp %zero
+          %x = OpLoad %float %cpPtr
+      %ubPtr = OpAccessChain %ubFloat %uniform %zero
+          %y = OpLoad %float %ubPtr
+        %pos = OpCompositeConstruct %v4 %x %y %x %y
+               OpStore %position %pos
+               OpReturn
+               OpFunctionEnd

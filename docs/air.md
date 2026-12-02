@@ -6,7 +6,7 @@ AIR modules use a 64-bit little-endian target, triple `air64_v26-apple-macosx14.
 
 Function metadata identifies an `air.vertex`, `air.fragment` or `air.kernel` entry. Argument metadata supplies the Metal location, access, address space and type/name descriptions. Builtins such as `air.vertex_id`, `air.position`, `air.sample_id` and `air.thread_position_in_grid` identify special inputs. Graphics returns an aggregate of vertex/fragment outputs; compute returns void. Tessellation evaluation is emitted as a vertex function with `air.patch`, domain and control-point count metadata.
 
-The front end decodes types, constants, decorations and variables, translates blocks and phi nodes, then promotes local allocations, scalarizes elementwise vector expressions, eliminates redundant expressions, simplifies instructions/control flow and optionally threads dispatch jumps. Module construction order and writer options affect the byte stream. `kVersion` is a cache-format identity, not an AIR version.
+The front end decodes types, constants, decorations and variables, translates blocks and phi nodes, then promotes local allocations, scalarizes elementwise vector expressions, eliminates redundant expressions, simplifies instructions/control flow and optionally threads dispatch jumps. Module construction order and writer options affect the byte stream. `spirv2air::kVersion` identifies the translation output for metallib cache keys.
 
 Math, texture, barrier and atomic operations call `air.*` intrinsics. Approximate (`air.fast_*`) intrinsic calls carry no fast-math flags; compute module metadata selects fast math disabled while both graphics and compute request denormal flushing. Caller-visible numerical exceptions are documented in the README. `PackHalf2x16` is the IEEE binary16 conversion (round to nearest even, overflow to infinity).
 
@@ -14,7 +14,17 @@ Math, texture, barrier and atomic operations call `air.*` intrinsics. Approximat
 
 ## Platforms
 
-`Options::platform` selects macOS (default), iOS or iOS Simulator, and `minOsMajor`/`minOsMinor` the minimum OS version. 0 selects macOS 14 (the first with Metal 3.1) or iOS 18. iOS 18 is the floor for iOS and iOS Simulator (xenia's iOS deployment target) and older requests are raised to it. The generated code is identical on all platforms. Probing Apple's toolchain with the same Metal 3.1 source (compute, vertex, fragment and post-tessellation vertex functions) for macOS, iPhoneOS and iPhoneSimulator shows only these differences, all derived from the deployment target:
+`Options::platform` selects macOS, iOS, or iOS Simulator. A zero `minOsMajor` selects the platform default. Requests below the minimum are raised to the minimum.
+
+| Platform | Minimum | AIR version at the minimum | Default |
+|---|---|---|---|
+| macOS | 10.15 | 2.2 | 14.0 |
+| iOS | 12.0 | 2.1 | 18.0 |
+| iOS Simulator | 13.0 | 2.2 | 18.0 |
+
+Select the iOS device minimum with `--platform ios --min-os 12.0`. Its triple is `air64-apple-ios12.0.0`, the container version is 2.3, and the function records carry AIR 2.1 and Metal 2.1. Legacy vertex and fragment shaders use direct resource bindings. The deployment target also selects the instruction and texture ABI.
+
+Apple's toolchain produces the following fields for these newer targets.
 
 | | macOS 14 | iOS 18 | iOS Simulator 18 | iOS 26 |
 |---|---|---|---|---|
@@ -25,9 +35,7 @@ Math, texture, barrier and atomic operations call `air.*` intrinsics. Approximat
 | AIR version (`air.version`, per-function `VERS`) | 2.6 | 2.7 | 2.7 | 2.8 |
 | file version | 2.7 | 2.8 | 2.8 | 2.9 |
 
-The AIR version follows the minimum OS: macOS 2.6 for 14, 2.7 for 15, 2.8 from 26; iOS 2.7 for 18, 2.8 from 26; the file version minor is the AIR minor plus one. The triple suffix `air64_vNN` mirrors the AIR version (`v28` for AIR 2.8). Both platforms copy Apple's spelling. Versions above 26 are written as 26 until a newer toolchain is targeted. Data layout, module flags (`air.max_*`), the Metal language version (3.1), function tags, file type (0), and the TESS tag are the same on every platform.
-
-The Metal front end accepts every intrinsic this compiler emits (simd shuffles and ballots, simdgroup matrices, atomics, cube-array and 3D sampling, read-write textures, framebuffer fetch, demote, clip distances, sample masks, base vertex, quad and triangle post-tessellation vertex functions) for iOS, and the IR is identical to macOS. GPU-family limits (for example simdgroup matrices needing A14 or later, or the 64-bit resource handles of the bindless heaps needing argument buffers tier 2) are enforced by the driver at pipeline creation, not by the offline tools, so they need a device check. No construct is rejected by platform.
+The triple suffix `air64_vNN` mirrors the AIR version on these targets. GPU-family limits such as argument buffer tier support are checked by the Metal driver when it creates the pipeline.
 
 ## Pull-model interpolation
 

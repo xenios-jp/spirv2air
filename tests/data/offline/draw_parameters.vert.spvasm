@@ -1,0 +1,57 @@
+; Draw a full-screen triangle and pass both invocation IDs and both draw bases through to readback.
+; Every vertex in each test draw has the same VertexIndex / 3, so provoking-vertex rules cannot affect the result.
+OpCapability Shader
+OpCapability DrawParameters
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %vertex %instance %base_vertex %base_instance %position %values
+OpDecorate %vertex BuiltIn VertexIndex
+OpDecorate %instance BuiltIn InstanceIndex
+OpDecorate %base_vertex BuiltIn BaseVertex
+OpDecorate %base_instance BuiltIn BaseInstance
+OpDecorate %position BuiltIn Position
+OpDecorate %values Location 0
+OpDecorate %values Flat
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%uint4 = OpTypeVector %uint 4
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%in_int = OpTypePointer Input %int
+%in_uint = OpTypePointer Input %uint
+%out_float4 = OpTypePointer Output %float4
+%out_uint4 = OpTypePointer Output %uint4
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%fzero = OpConstant %float 0
+%fone = OpConstant %float 1
+%fminusone = OpConstant %float -1
+%fthree = OpConstant %float 3
+%vertex = OpVariable %in_uint Input
+%instance = OpVariable %in_uint Input
+%base_vertex = OpVariable %in_int Input
+%base_instance = OpVariable %in_uint Input
+%position = OpVariable %out_float4 Output
+%values = OpVariable %out_uint4 Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %uint %vertex
+%iid = OpLoad %uint %instance
+%signed_base = OpLoad %int %base_vertex
+%base = OpBitcast %uint %signed_base
+%ibase = OpLoad %uint %base_instance
+%lane = OpUMod %uint %id %three
+%lane_x = OpIEqual %bool %lane %one
+%lane_y = OpIEqual %bool %lane %two
+%x = OpSelect %float %lane_x %fthree %fminusone
+%y = OpSelect %float %lane_y %fthree %fminusone
+%pos = OpCompositeConstruct %float4 %x %y %fzero %fone
+%group = OpUDiv %uint %id %three
+%result = OpCompositeConstruct %uint4 %group %iid %base %ibase
+OpStore %position %pos
+OpStore %values %result
+OpReturn
+OpFunctionEnd

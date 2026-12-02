@@ -1,0 +1,23 @@
+; A vertex function that writes only to storage has no rasterization position.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %storage
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %storage DescriptorSet 0
+OpDecorate %storage Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%block = OpTypeStruct %uint
+%block_ptr = OpTypePointer StorageBuffer %block
+%uint_ptr = OpTypePointer StorageBuffer %uint
+%storage = OpVariable %block_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%dst = OpAccessChain %uint_ptr %storage %zero
+OpStore %dst %one
+OpReturn
+OpFunctionEnd

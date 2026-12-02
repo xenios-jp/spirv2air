@@ -1,0 +1,133 @@
+; Resource use distinguishes color and depth descriptors sharing an unknown-depth type.
+OpCapability Shader
+OpCapability ImageQuery
+OpCapability SampledCubeArray
+OpCapability ImageGatherExtended
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %output
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %color DescriptorSet 0
+OpDecorate %color Binding 0
+OpDecorate %depth DescriptorSet 0
+OpDecorate %depth Binding 1
+OpDecorate %array DescriptorSet 0
+OpDecorate %array Binding 2
+OpDecorate %cube DescriptorSet 0
+OpDecorate %cube Binding 3
+OpDecorate %cube_array DescriptorSet 0
+OpDecorate %cube_array Binding 4
+OpDecorate %regular_sampler DescriptorSet 0
+OpDecorate %regular_sampler Binding 5
+OpDecorate %comparison_sampler DescriptorSet 0
+OpDecorate %comparison_sampler Binding 6
+OpDecorate %output Location 0
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%float2 = OpTypeVector %float 2
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%int2 = OpTypeVector %int 2
+%int3 = OpTypeVector %int 3
+%i0 = OpConstant %int 0
+%zero = OpConstant %float 0
+%one = OpConstant %float 1
+%two = OpConstant %float 2
+%four = OpConstant %float 4
+%ten = OpConstant %float 10
+%twenty = OpConstant %float 20
+%quarter = OpConstant %float 0.25
+%half = OpConstant %float 0.5
+%greater = OpConstant %float 0.875
+%lower = OpConstant %float 0.625
+%reference = OpConstant %float 0.75
+%uv = OpConstantComposite %float2 %half %half
+%proj = OpConstantComposite %float3 %one %one %two
+%zero_gradient = OpConstantNull %float2
+%cube_grad = OpConstantNull %float3
+%array_uv = OpConstantComposite %float3 %half %half %one
+%dir = OpConstantComposite %float3 %one %zero %zero
+%dir_array = OpConstantComposite %float4 %one %zero %zero %one
+%pixel = OpConstantNull %int2
+%offset = OpConstantNull %int2
+%image_2d = OpTypeImage %float 2D 2 0 0 1 Unknown
+%image_array = OpTypeImage %float 2D 1 1 0 1 Unknown
+%image_cube = OpTypeImage %float Cube 1 0 0 1 Unknown
+%image_cube_array = OpTypeImage %float Cube 1 1 0 1 Unknown
+%sampler_type = OpTypeSampler
+%sampled_2d = OpTypeSampledImage %image_2d
+%sampled_array = OpTypeSampledImage %image_array
+%sampled_cube = OpTypeSampledImage %image_cube
+%sampled_cube_array = OpTypeSampledImage %image_cube_array
+%p_image2d = OpTypePointer UniformConstant %image_2d
+%p_array = OpTypePointer UniformConstant %image_array
+%p_cube = OpTypePointer UniformConstant %sampled_cube
+%p_cube_array = OpTypePointer UniformConstant %sampled_cube_array
+%p_sampler = OpTypePointer UniformConstant %sampler_type
+%p_output = OpTypePointer Output %float4
+%color = OpVariable %p_image2d UniformConstant
+%depth = OpVariable %p_image2d UniformConstant
+%array = OpVariable %p_array UniformConstant
+%cube = OpVariable %p_cube UniformConstant
+%cube_array = OpVariable %p_cube_array UniformConstant
+%regular_sampler = OpVariable %p_sampler UniformConstant
+%comparison_sampler = OpVariable %p_sampler UniformConstant
+%output = OpVariable %p_output Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%c = OpLoad %image_2d %color
+%d = OpLoad %image_2d %depth
+%a = OpLoad %image_array %array
+%cub = OpLoad %sampled_cube %cube
+%cuba = OpLoad %sampled_cube_array %cube_array
+%regular = OpLoad %sampler_type %regular_sampler
+%compare = OpLoad %sampler_type %comparison_sampler
+%color_sampled = OpSampledImage %sampled_2d %c %regular
+%depth_sampled = OpSampledImage %sampled_2d %d %regular
+%depth_comparison = OpSampledImage %sampled_2d %d %compare
+%array_comparison = OpSampledImage %sampled_array %a %compare
+%color_rgba = OpImageSampleImplicitLod %float4 %color_sampled %uv
+%depth_rgba = OpImageSampleExplicitLod %float4 %depth_sampled %uv Lod %zero
+%depth_read = OpImageFetch %float4 %d %pixel Lod %i0
+%c0 = OpCompositeExtract %float %color_rgba 0
+%d0 = OpCompositeExtract %float %depth_rgba 0
+%d1 = OpCompositeExtract %float %depth_read 0
+%base = OpFAdd %float %c0 %d0
+%base_read = OpFAdd %float %base %d1
+%projected = OpImageSampleProjDrefImplicitLod %float %depth_comparison %proj %reference
+%explicit = OpImageSampleDrefExplicitLod %float %depth_comparison %uv %reference Lod %zero
+%projected_weight = OpFMul %float %projected %ten
+%explicit_weight = OpFMul %float %explicit %twenty
+%weights = OpFAdd %float %projected_weight %explicit_weight
+%x = OpFAdd %float %base_read %weights
+%gather = OpImageDrefGather %float4 %depth_comparison %uv %quarter ConstOffset %offset
+%gather_first = OpCompositeExtract %float %gather 0
+%array_result = OpImageSampleDrefExplicitLod %float %array_comparison %array_uv %lower Grad %zero_gradient %zero_gradient
+%array_weight = OpFMul %float %array_result %four
+%array_size = OpImageQuerySizeLod %int3 %a %i0
+%array_layers_i = OpCompositeExtract %int %array_size 2
+%array_layers = OpConvertSToF %float %array_layers_i
+%y_partial = OpFAdd %float %array_weight %array_layers
+%y = OpFAdd %float %y_partial %gather_first
+%cube_result = OpImageSampleDrefImplicitLod %float %cub %dir %lower
+%cube_explicit = OpImageSampleDrefExplicitLod %float %cub %dir %greater Grad %cube_grad %cube_grad
+%cube_image = OpImage %image_cube %cub
+%cube_size = OpImageQuerySizeLod %int2 %cube_image %i0
+%cube_width_i = OpCompositeExtract %int %cube_size 0
+%cube_width = OpConvertSToF %float %cube_width_i
+%cube_sum = OpFAdd %float %cube_result %cube_explicit
+%z = OpFAdd %float %cube_sum %cube_width
+%cube_array_result = OpImageSampleDrefExplicitLod %float %cuba %dir_array %lower Lod %zero
+%cube_array_gather = OpImageDrefGather %float4 %cuba %dir_array %greater
+%cube_array_first = OpCompositeExtract %float %cube_array_gather 0
+%cube_array_image = OpImage %image_cube_array %cuba
+%cube_array_size = OpImageQuerySizeLod %int3 %cube_array_image %i0
+%cube_array_layers_i = OpCompositeExtract %int %cube_array_size 2
+%cube_array_layers = OpConvertSToF %float %cube_array_layers_i
+%w_partial = OpFAdd %float %cube_array_result %cube_array_first
+%w = OpFAdd %float %w_partial %cube_array_layers
+%result = OpCompositeConstruct %float4 %x %y %z %w
+OpStore %output %result
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,151 @@
+; Check both execution environments on the same arithmetic and buffer layout.
+                OpCapability Shader
+                OpCapability Float16
+                OpCapability StorageBuffer16BitAccess
+                OpCapability SignedZeroInfNanPreserve
+                OpCapability FloatControls2
+                OpExtension "SPV_KHR_float_controls2"
+        %glsl = OpExtInstImport "GLSL.std.450"
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint GLCompute %preserve "preserve" %input %output
+                OpEntryPoint GLCompute %defaults "defaults" %input %output
+                OpExecutionMode %preserve LocalSize 1 1 1
+                OpExecutionMode %preserve SignedZeroInfNanPreserve 32
+                OpExecutionMode %preserve SignedZeroInfNanPreserve 16
+                OpExecutionMode %defaults LocalSize 1 1 1
+                OpExecutionModeId %defaults FPFastMathDefault %half %relaxed
+                OpDecorate %singleArray ArrayStride 4
+                OpDecorate %halfArray ArrayStride 2
+                OpDecorate %values Block
+                OpMemberDecorate %values 0 Offset 0
+                OpMemberDecorate %values 1 Offset 80
+                OpDecorate %input DescriptorSet 0
+                OpDecorate %input Binding 0
+                OpDecorate %input NonWritable
+                OpDecorate %output DescriptorSet 0
+                OpDecorate %output Binding 1
+                OpDecorate %output NonReadable
+                OpDecorate %t0 FPFastMathMode NotNaN
+        %void = OpTypeVoid
+    %function = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+     %relaxed = OpConstant %uint 458767
+       %float = OpTypeFloat 32
+        %half = OpTypeFloat 16
+        %fone = OpConstant %float 1
+          %u0 = OpConstant %uint 0
+          %u1 = OpConstant %uint 1
+          %u2 = OpConstant %uint 2
+          %u3 = OpConstant %uint 3
+          %u4 = OpConstant %uint 4
+          %u5 = OpConstant %uint 5
+          %u6 = OpConstant %uint 6
+          %u7 = OpConstant %uint 7
+          %u8 = OpConstant %uint 8
+          %u9 = OpConstant %uint 9
+         %u10 = OpConstant %uint 10
+         %u11 = OpConstant %uint 11
+         %u12 = OpConstant %uint 12
+         %u13 = OpConstant %uint 13
+         %u14 = OpConstant %uint 14
+         %u15 = OpConstant %uint 15
+         %u16 = OpConstant %uint 16
+         %u20 = OpConstant %uint 20
+ %singleArray = OpTypeArray %float %u20
+   %halfArray = OpTypeArray %half %u4
+      %values = OpTypeStruct %singleArray %halfArray
+     %pointer = OpTypePointer StorageBuffer %values
+   %float_ptr = OpTypePointer StorageBuffer %float
+    %half_ptr = OpTypePointer StorageBuffer %half
+       %input = OpVariable %pointer StorageBuffer
+      %output = OpVariable %pointer StorageBuffer
+    %preserve = OpFunction %void None %function
+      %label1 = OpLabel
+     %unused1 = OpFunctionCall %void %exercise
+                OpReturn
+                OpFunctionEnd
+    %defaults = OpFunction %void None %function
+      %label2 = OpLabel
+     %unused2 = OpFunctionCall %void %exercise
+                OpReturn
+                OpFunctionEnd
+    %exercise = OpFunction %void None %function
+      %label3 = OpLabel
+       %x_ptr = OpAccessChain %float_ptr %input %u0 %u0
+       %y_ptr = OpAccessChain %float_ptr %input %u0 %u1
+       %z_ptr = OpAccessChain %float_ptr %input %u0 %u2
+      %nz_ptr = OpAccessChain %float_ptr %input %u0 %u3
+     %neg_ptr = OpAccessChain %float_ptr %input %u0 %u4
+       %h_ptr = OpAccessChain %half_ptr %input %u1 %u0
+           %x = OpLoad %float %x_ptr
+           %y = OpLoad %float %y_ptr
+           %z = OpLoad %float %z_ptr
+          %nz = OpLoad %float %nz_ptr
+         %neg = OpLoad %float %neg_ptr
+           %h = OpLoad %half %h_ptr
+          %t0 = OpExtInst %float %glsl Cos %x
+          %t1 = OpExtInst %float %glsl Sin %x
+          %t2 = OpExtInst %float %glsl Tan %x
+          %t3 = OpExtInst %float %glsl Acos %x
+          %t4 = OpExtInst %float %glsl Asin %x
+          %t5 = OpExtInst %float %glsl Atan %x
+          %t6 = OpExtInst %float %glsl Exp %x
+          %t7 = OpExtInst %float %glsl Exp2 %x
+          %t8 = OpExtInst %float %glsl Log %x
+          %t9 = OpExtInst %float %glsl Log2 %x
+         %t10 = OpExtInst %float %glsl Sqrt %x
+         %t11 = OpExtInst %float %glsl InverseSqrt %x
+         %t12 = OpExtInst %float %glsl Pow %x %y
+     %product = OpFMul %float %x %y
+         %t13 = OpFAdd %float %product %z
+         %t14 = OpFDiv %float %fone %nz
+         %t15 = OpExtInst %float %glsl Sqrt %neg
+         %t16 = OpExtInst %float %glsl Sin %nz
+        %out0 = OpAccessChain %float_ptr %output %u0 %u0
+                OpStore %out0 %t0
+        %out1 = OpAccessChain %float_ptr %output %u0 %u1
+                OpStore %out1 %t1
+        %out2 = OpAccessChain %float_ptr %output %u0 %u2
+                OpStore %out2 %t2
+        %out3 = OpAccessChain %float_ptr %output %u0 %u3
+                OpStore %out3 %t3
+        %out4 = OpAccessChain %float_ptr %output %u0 %u4
+                OpStore %out4 %t4
+        %out5 = OpAccessChain %float_ptr %output %u0 %u5
+                OpStore %out5 %t5
+        %out6 = OpAccessChain %float_ptr %output %u0 %u6
+                OpStore %out6 %t6
+        %out7 = OpAccessChain %float_ptr %output %u0 %u7
+                OpStore %out7 %t7
+        %out8 = OpAccessChain %float_ptr %output %u0 %u8
+                OpStore %out8 %t8
+        %out9 = OpAccessChain %float_ptr %output %u0 %u9
+                OpStore %out9 %t9
+       %out10 = OpAccessChain %float_ptr %output %u0 %u10
+                OpStore %out10 %t10
+       %out11 = OpAccessChain %float_ptr %output %u0 %u11
+                OpStore %out11 %t11
+       %out12 = OpAccessChain %float_ptr %output %u0 %u12
+                OpStore %out12 %t12
+       %out13 = OpAccessChain %float_ptr %output %u0 %u13
+                OpStore %out13 %t13
+       %out14 = OpAccessChain %float_ptr %output %u0 %u14
+                OpStore %out14 %t14
+       %out15 = OpAccessChain %float_ptr %output %u0 %u15
+                OpStore %out15 %t15
+       %out16 = OpAccessChain %float_ptr %output %u0 %u16
+                OpStore %out16 %t16
+       %half0 = OpExtInst %half %glsl Cos %h
+      %h_out0 = OpAccessChain %half_ptr %output %u1 %u0
+                OpStore %h_out0 %half0
+       %half1 = OpExtInst %half %glsl Sin %h
+      %h_out1 = OpAccessChain %half_ptr %output %u1 %u1
+                OpStore %h_out1 %half1
+       %half2 = OpExtInst %half %glsl Cosh %h
+      %h_out2 = OpAccessChain %half_ptr %output %u1 %u2
+                OpStore %h_out2 %half2
+       %half3 = OpExtInst %half %glsl Sinh %h
+      %h_out3 = OpAccessChain %half_ptr %output %u1 %u3
+                OpStore %h_out3 %half3
+                OpReturn
+                OpFunctionEnd

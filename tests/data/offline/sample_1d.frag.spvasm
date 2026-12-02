@@ -1,0 +1,34 @@
+; Sample the base level directly and with projected coordinates.
+OpCapability Shader
+OpCapability Sampled1D
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %output
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %texture DescriptorSet 0
+OpDecorate %texture Binding 0
+OpDecorate %output Location 0
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%float = OpTypeFloat 32
+%float2 = OpTypeVector %float 2
+%float4 = OpTypeVector %float 4
+%zero = OpConstant %float 0
+%coord = OpConstant %float 0.375
+%scaled = OpConstant %float 0.75
+%divisor = OpConstant %float 2
+%projected = OpConstantComposite %float2 %scaled %divisor
+%image = OpTypeImage %float 1D 0 0 0 1 Unknown
+%sampled = OpTypeSampledImage %image
+%p_texture = OpTypePointer UniformConstant %sampled
+%p_output = OpTypePointer Output %float4
+%texture = OpVariable %p_texture UniformConstant
+%output = OpVariable %p_output Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%input = OpLoad %sampled %texture
+%base = OpImageSampleImplicitLod %float4 %input %coord
+%projection = OpImageSampleProjExplicitLod %float4 %input %projected Lod %zero
+%result = OpFAdd %float4 %base %projection
+OpStore %output %result
+OpReturn
+OpFunctionEnd
