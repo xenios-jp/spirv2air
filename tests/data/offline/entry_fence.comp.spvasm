@@ -1,0 +1,84 @@
+; Only the entry with local stores and no atomics can omit the standalone fence.
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint GLCompute %local "localStores" %scratch %output %group
+                OpEntryPoint GLCompute %device "deviceStore" %scratch %output %group
+                OpEntryPoint GLCompute %atomic "atomicAfter" %scratch %output %group
+                OpExecutionMode %local LocalSize 1 1 1
+                OpExecutionMode %device LocalSize 1 1 1
+                OpExecutionMode %atomic LocalSize 1 1 1
+                OpDecorate %group BuiltIn WorkgroupId
+                OpDecorate %words ArrayStride 4
+                OpDecorate %block Block
+                OpMemberDecorate %block 0 Offset 0
+                OpDecorate %output DescriptorSet 0
+                OpDecorate %output Binding 0
+        %void = OpTypeVoid
+    %function = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %bool = OpTypeBool
+       %false = OpConstantFalse %bool
+        %true = OpConstantTrue %bool
+       %bool3 = OpTypeVector %bool 3
+       %flags = OpConstantComposite %bool3 %true %false %true
+          %u0 = OpConstant %uint 0
+          %u1 = OpConstant %uint 1
+          %u2 = OpConstant %uint 2
+         %u37 = OpConstant %uint 37
+      %shared = OpConstant %uint 264
+         %all = OpConstant %uint 3400
+    %group_id = OpTypeVector %uint 3
+       %words = OpTypeRuntimeArray %uint
+       %block = OpTypeStruct %words
+        %cell = OpTypeStruct %bool3 %uint
+     %initial = OpConstantComposite %cell %flags %u37
+      %wg_ptr = OpTypePointer Workgroup %cell
+     %bit_ptr = OpTypePointer Workgroup %bool
+   %block_ptr = OpTypePointer StorageBuffer %block
+    %word_ptr = OpTypePointer StorageBuffer %uint
+      %id_ptr = OpTypePointer Input %group_id
+     %scratch = OpVariable %wg_ptr Workgroup
+      %output = OpVariable %block_ptr StorageBuffer
+       %group = OpVariable %id_ptr Input
+
+       %local = OpFunction %void None %function
+      %entry0 = OpLabel
+                OpStore %scratch %initial
+                OpControlBarrier %u2 %u2 %shared
+                OpMemoryBarrier %u1 %all
+      %group0 = OpLoad %group_id %group
+      %index0 = OpCompositeExtract %uint %group0 0
+       %cell0 = OpLoad %cell %scratch
+      %local0 = OpCompositeExtract %uint %cell0 1
+      %flags0 = OpCompositeExtract %bool3 %cell0 0
+      %check0 = OpCompositeExtract %bool %flags0 0
+        %bit0 = OpAccessChain %bit_ptr %scratch %u0 %u1
+      %check1 = OpLoad %bool %bit0
+      %check2 = OpLogicalNot %bool %check1
+        %okay = OpLogicalAnd %bool %check0 %check2
+   %expected0 = OpIAdd %uint %local0 %index0
+      %value0 = OpSelect %uint %okay %expected0 %u0
+        %out0 = OpAccessChain %word_ptr %output %u0 %index0
+                OpStore %out0 %value0
+                OpReturn
+                OpFunctionEnd
+
+      %device = OpFunction %void None %function
+      %entry1 = OpLabel
+        %out1 = OpAccessChain %word_ptr %output %u0 %u0
+                OpStore %out1 %u37
+                OpStore %scratch %initial
+                OpControlBarrier %u2 %u2 %shared
+                OpMemoryBarrier %u1 %all
+                OpReturn
+                OpFunctionEnd
+
+      %atomic = OpFunction %void None %function
+      %entry2 = OpLabel
+                OpStore %scratch %initial
+                OpControlBarrier %u2 %u2 %shared
+                OpMemoryBarrier %u1 %all
+        %out2 = OpAccessChain %word_ptr %output %u0 %u0
+    %previous = OpAtomicIAdd %uint %out2 %u1 %u0 %u1
+                OpReturn
+                OpFunctionEnd

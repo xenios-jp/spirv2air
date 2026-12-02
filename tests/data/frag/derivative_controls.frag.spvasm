@@ -1,0 +1,35 @@
+               OpCapability Shader
+               OpCapability DerivativeControl
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %position %color
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %position BuiltIn FragCoord
+               OpDecorate %color Location 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+       %float = OpTypeFloat 32
+      %float4 = OpTypeVector %float 4
+       %inPtr = OpTypePointer Input %float4
+      %outPtr = OpTypePointer Output %float4
+    %position = OpVariable %inPtr Input
+       %color = OpVariable %outPtr Output
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %coord = OpLoad %float4 %position
+           %x = OpCompositeExtract %float %coord 0
+           %y = OpCompositeExtract %float %coord 1
+     %product = OpFMul %float %x %y
+          %dx = OpDPdxFine %float %product
+          %dy = OpDPdyFine %float %product
+       %width = OpFwidthFine %float %product
+    %coarseDx = OpDPdxCoarse %float %product
+    %coarseDy = OpDPdyCoarse %float %product
+ %coarseWidth = OpFwidthCoarse %float %product
+   %coarseSum = OpFAdd %float %coarseDx %coarseDy
+      %coarse = OpFAdd %float %coarseSum %coarseWidth
+        %rgba = OpCompositeConstruct %float4 %dx %dy %width %coarse
+               OpStore %color %rgba
+               OpReturn
+               OpFunctionEnd

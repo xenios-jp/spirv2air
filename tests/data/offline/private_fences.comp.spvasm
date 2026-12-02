@@ -1,0 +1,35 @@
+; Only the resource-free entry can omit a standalone device memory fence.
+                   OpCapability Shader
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint GLCompute %private_fences "privateFences" %local
+                   OpEntryPoint GLCompute %shared_fence "sharedFence" %shared %local
+                   OpExecutionMode %private_fences LocalSize 4 1 1
+                   OpExecutionMode %shared_fence LocalSize 4 1 1
+           %void = OpTypeVoid
+       %function = OpTypeFunction %void
+           %uint = OpTypeInt 32 0
+         %device = OpConstant %uint 1
+             %wg = OpConstant %uint 2
+%shared_semantics = OpConstant %uint 264
+ %full_semantics = OpConstant %uint 3400
+            %u19 = OpConstant %uint 19
+    %private_ptr = OpTypePointer Private %uint
+         %wg_ptr = OpTypePointer Workgroup %uint
+          %local = OpVariable %private_ptr Private
+         %shared = OpVariable %wg_ptr Workgroup
+ %private_fences = OpFunction %void None %function
+          %entry = OpLabel
+                   OpStore %local %u19
+                   OpMemoryBarrier %device %full_semantics
+                   OpControlBarrier %wg %wg %shared_semantics
+                   OpMemoryBarrier %wg %full_semantics
+                   OpReturn
+                   OpFunctionEnd
+   %shared_fence = OpFunction %void None %function
+         %entry2 = OpLabel
+                   OpStore %shared %u19
+                   OpMemoryBarrier %device %full_semantics
+          %value = OpLoad %uint %shared
+                   OpStore %local %value
+                   OpReturn
+                   OpFunctionEnd

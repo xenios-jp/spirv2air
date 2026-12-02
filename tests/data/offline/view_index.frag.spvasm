@@ -1,0 +1,31 @@
+; Encode the single-view ViewIndex in multiple color channels for the host to check.
+OpCapability Shader
+OpCapability MultiView
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %view_index %pixel
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %view_index BuiltIn ViewIndex
+OpDecorate %view_index Flat
+
+OpDecorate %pixel Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint4 = OpTypeVector %uint 4
+%one = OpConstant %uint 1
+%seven = OpConstant %uint 7
+%thirteen = OpConstant %uint 13
+%input = OpTypePointer Input %uint
+%output = OpTypePointer Output %uint4
+%view_index = OpVariable %input Input
+%pixel = OpVariable %output Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%view = OpLoad %uint %view_index
+%x = OpIAdd %uint %view %one
+%y = OpIMul %uint %view %seven
+%z = OpBitwiseXor %uint %view %thirteen
+%value = OpCompositeConstruct %uint4 %x %y %z %one
+OpStore %pixel %value
+OpReturn
+OpFunctionEnd

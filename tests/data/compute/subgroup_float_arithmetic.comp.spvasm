@@ -1,0 +1,99 @@
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformArithmetic
+               OpCapability Float16
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+        %four = OpConstant %uint 4
+        %half = OpTypeFloat 16
+       %scope = OpConstant %uint 3
+        %five = OpConstant %uint 5
+         %ten = OpConstant %uint 10
+     %fifteen = OpConstant %uint 15
+      %twenty = OpConstant %uint 20
+   %twentyFive = OpConstant %uint 25
+    %errorBit = OpConstant %uint 2147483648
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %localTy = OpTypePointer Input %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %localTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+       %value = OpIAdd %uint %lane %one
+      %floatV = OpConvertUToF %float %value
+       %halfV = OpFConvert %half %floatV
+
+; The lanes receive 1, 2, 3, and 4. All sums and products are exactly representable in both precisions.
+         %sumR = OpGroupNonUniformFAdd %float %scope Reduce %floatV
+     %sumRHalf = OpGroupNonUniformFAdd %half %scope Reduce %halfV
+         %sumI = OpGroupNonUniformFAdd %float %scope InclusiveScan %floatV
+     %sumIHalf = OpGroupNonUniformFAdd %half %scope InclusiveScan %halfV
+         %sumE = OpGroupNonUniformFAdd %float %scope ExclusiveScan %floatV
+     %sumEHalf = OpGroupNonUniformFAdd %half %scope ExclusiveScan %halfV
+        %prodR = OpGroupNonUniformFMul %float %scope Reduce %floatV
+    %prodRHalf = OpGroupNonUniformFMul %half %scope Reduce %halfV
+        %prodI = OpGroupNonUniformFMul %float %scope InclusiveScan %floatV
+    %prodIHalf = OpGroupNonUniformFMul %half %scope InclusiveScan %halfV
+        %prodE = OpGroupNonUniformFMul %float %scope ExclusiveScan %floatV
+    %prodEHalf = OpGroupNonUniformFMul %half %scope ExclusiveScan %halfV
+
+; Compare the two precisions, then pack five bits per result into a 32-bit word for the host to check.
+      %sumRAsF = OpFConvert %float %sumRHalf
+       %sumROk = OpFOrdEqual %bool %sumR %sumRAsF
+     %sumRBits = OpConvertFToU %uint %sumR
+      %sumIAsF = OpFConvert %float %sumIHalf
+       %sumIOk = OpFOrdEqual %bool %sumI %sumIAsF
+     %sumIBits = OpConvertFToU %uint %sumI
+      %sumEAsF = OpFConvert %float %sumEHalf
+       %sumEOk = OpFOrdEqual %bool %sumE %sumEAsF
+     %sumEBits = OpConvertFToU %uint %sumE
+     %prodRAsF = OpFConvert %float %prodRHalf
+      %prodROk = OpFOrdEqual %bool %prodR %prodRAsF
+    %prodRBits = OpConvertFToU %uint %prodR
+     %prodIAsF = OpFConvert %float %prodIHalf
+      %prodIOk = OpFOrdEqual %bool %prodI %prodIAsF
+    %prodIBits = OpConvertFToU %uint %prodI
+     %prodEAsF = OpFConvert %float %prodEHalf
+      %prodEOk = OpFOrdEqual %bool %prodE %prodEAsF
+    %prodEBits = OpConvertFToU %uint %prodE
+        %sumOk = OpLogicalAnd %bool %sumROk %sumIOk
+       %prodOk = OpLogicalAnd %bool %prodROk %prodIOk
+     %redIncOk = OpLogicalAnd %bool %sumOk %prodOk
+       %exclOk = OpLogicalAnd %bool %sumEOk %prodEOk
+        %allOk = OpLogicalAnd %bool %redIncOk %exclOk
+         %flag = OpSelect %uint %allOk %zero %errorBit
+    %sumIShift = OpShiftLeftLogical %uint %sumIBits %five
+     %sumIWord = OpBitwiseOr %uint %sumRBits %sumIShift
+    %sumEShift = OpShiftLeftLogical %uint %sumEBits %ten
+     %sumEWord = OpBitwiseOr %uint %sumIWord %sumEShift
+   %prodRShift = OpShiftLeftLogical %uint %prodRBits %fifteen
+    %prodRWord = OpBitwiseOr %uint %sumEWord %prodRShift
+   %prodIShift = OpShiftLeftLogical %uint %prodIBits %twenty
+    %prodIWord = OpBitwiseOr %uint %prodRWord %prodIShift
+   %prodEShift = OpShiftLeftLogical %uint %prodEBits %twentyFive
+    %prodEWord = OpBitwiseOr %uint %prodIWord %prodEShift
+       %result = OpBitwiseOr %uint %prodEWord %flag
+         %ptr = OpAccessChain %wordTy %output %zero %lane
+               OpStore %ptr %result
+               OpReturn
+               OpFunctionEnd

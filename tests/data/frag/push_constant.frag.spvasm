@@ -1,0 +1,37 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %color %ubo %push
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %color Location 0
+OpDecorate %ubo DescriptorSet 0
+OpDecorate %ubo Binding 0
+OpDecorate %uniform_block Block
+OpMemberDecorate %uniform_block 0 Offset 0
+OpDecorate %push_block Block
+OpMemberDecorate %push_block 0 Offset 16
+%void = OpTypeVoid
+%main_type = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%float = OpTypeFloat 32
+%vec4 = OpTypeVector %float 4
+%out_ptr = OpTypePointer Output %vec4
+%uniform_block = OpTypeStruct %vec4
+%uniform_ptr = OpTypePointer Uniform %uniform_block
+%uniform_color = OpTypePointer Uniform %vec4
+%push_block = OpTypeStruct %vec4
+%push_ptr = OpTypePointer PushConstant %push_block
+%push_color = OpTypePointer PushConstant %vec4
+%color = OpVariable %out_ptr Output
+%ubo = OpVariable %uniform_ptr Uniform
+%push = OpVariable %push_ptr PushConstant
+%main = OpFunction %void None %main_type
+%label = OpLabel
+%base_ptr = OpAccessChain %uniform_color %ubo %zero
+%tint_ptr = OpAccessChain %push_color %push %zero
+%base = OpLoad %vec4 %base_ptr
+%tint = OpLoad %vec4 %tint_ptr
+%sum = OpFAdd %vec4 %base %tint
+OpStore %color %sum
+OpReturn
+OpFunctionEnd

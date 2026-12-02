@@ -1,0 +1,121 @@
+; Exercise every 32-bit integer instruction in SPV_INTEL_shader_integer_functions2.
+               OpCapability Shader
+               OpCapability IntegerFunctions2INTEL
+               OpExtension "SPV_INTEL_shader_integer_functions2"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %group %input %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %group BuiltIn WorkgroupId
+               OpDecorate %in_array ArrayStride 8
+               OpDecorate %out_array ArrayStride 4
+               OpDecorate %in_block Block
+               OpDecorate %out_block Block
+               OpMemberDecorate %in_block 0 Offset 0
+               OpMemberDecorate %out_block 0 Offset 0
+               OpDecorate %input DescriptorSet 0
+               OpDecorate %input Binding 0
+               OpDecorate %input NonWritable
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 1
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %uint2 = OpTypeVector %uint 2
+       %uint3 = OpTypeVector %uint 3
+          %c0 = OpConstant %uint 0
+          %c1 = OpConstant %uint 1
+          %c2 = OpConstant %uint 2
+          %c3 = OpConstant %uint 3
+          %c4 = OpConstant %uint 4
+          %c5 = OpConstant %uint 5
+          %c6 = OpConstant %uint 6
+          %c7 = OpConstant %uint 7
+          %c8 = OpConstant %uint 8
+          %c9 = OpConstant %uint 9
+         %c10 = OpConstant %uint 10
+         %c11 = OpConstant %uint 11
+         %c12 = OpConstant %uint 12
+         %c13 = OpConstant %uint 13
+         %c14 = OpConstant %uint 14
+        %c56 = OpConstant %uint 56
+   %in_array = OpTypeArray %uint2 %c4
+  %out_array = OpTypeArray %uint %c56
+   %in_block = OpTypeStruct %in_array
+  %out_block = OpTypeStruct %out_array
+   %group_ty = OpTypePointer Input %uint3
+      %in_ty = OpTypePointer StorageBuffer %in_block
+     %out_ty = OpTypePointer StorageBuffer %out_block
+    %pair_ty = OpTypePointer StorageBuffer %uint2
+    %word_ty = OpTypePointer StorageBuffer %uint
+      %group = OpVariable %group_ty Input
+      %input = OpVariable %in_ty StorageBuffer
+     %output = OpVariable %out_ty StorageBuffer
+
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+        %gid = OpLoad %uint3 %group
+      %index = OpCompositeExtract %uint %gid 0
+      %base = OpIMul %uint %index %c14
+   %pair_ptr = OpAccessChain %pair_ty %input %c0 %index
+       %pair = OpLoad %uint2 %pair_ptr
+          %a = OpCompositeExtract %uint %pair 0
+          %b = OpCompositeExtract %uint %pair 1
+          %r0 = OpUCountLeadingZerosINTEL %uint %a
+          %i0 = OpIAdd %uint %base %c0
+          %p0 = OpAccessChain %word_ty %output %c0 %i0
+               OpStore %p0 %r0
+          %r1 = OpUCountTrailingZerosINTEL %uint %a
+          %i1 = OpIAdd %uint %base %c1
+          %p1 = OpAccessChain %word_ty %output %c0 %i1
+               OpStore %p1 %r1
+          %r2 = OpAbsISubINTEL %uint %a %b
+          %i2 = OpIAdd %uint %base %c2
+          %p2 = OpAccessChain %word_ty %output %c0 %i2
+               OpStore %p2 %r2
+          %r3 = OpAbsUSubINTEL %uint %a %b
+          %i3 = OpIAdd %uint %base %c3
+          %p3 = OpAccessChain %word_ty %output %c0 %i3
+               OpStore %p3 %r3
+          %r4 = OpIAddSatINTEL %uint %a %b
+          %i4 = OpIAdd %uint %base %c4
+          %p4 = OpAccessChain %word_ty %output %c0 %i4
+               OpStore %p4 %r4
+          %r5 = OpUAddSatINTEL %uint %a %b
+          %i5 = OpIAdd %uint %base %c5
+          %p5 = OpAccessChain %word_ty %output %c0 %i5
+               OpStore %p5 %r5
+          %r6 = OpIAverageINTEL %uint %a %b
+          %i6 = OpIAdd %uint %base %c6
+          %p6 = OpAccessChain %word_ty %output %c0 %i6
+               OpStore %p6 %r6
+          %r7 = OpUAverageINTEL %uint %a %b
+          %i7 = OpIAdd %uint %base %c7
+          %p7 = OpAccessChain %word_ty %output %c0 %i7
+               OpStore %p7 %r7
+          %r8 = OpIAverageRoundedINTEL %uint %a %b
+          %i8 = OpIAdd %uint %base %c8
+          %p8 = OpAccessChain %word_ty %output %c0 %i8
+               OpStore %p8 %r8
+          %r9 = OpUAverageRoundedINTEL %uint %a %b
+          %i9 = OpIAdd %uint %base %c9
+          %p9 = OpAccessChain %word_ty %output %c0 %i9
+               OpStore %p9 %r9
+         %r10 = OpISubSatINTEL %uint %a %b
+         %i10 = OpIAdd %uint %base %c10
+         %p10 = OpAccessChain %word_ty %output %c0 %i10
+               OpStore %p10 %r10
+         %r11 = OpUSubSatINTEL %uint %a %b
+         %i11 = OpIAdd %uint %base %c11
+         %p11 = OpAccessChain %word_ty %output %c0 %i11
+               OpStore %p11 %r11
+         %r12 = OpIMul32x16INTEL %uint %a %b
+         %i12 = OpIAdd %uint %base %c12
+         %p12 = OpAccessChain %word_ty %output %c0 %i12
+               OpStore %p12 %r12
+         %r13 = OpUMul32x16INTEL %uint %a %b
+         %i13 = OpIAdd %uint %base %c13
+         %p13 = OpAccessChain %word_ty %output %c0 %i13
+               OpStore %p13 %r13
+               OpReturn
+               OpFunctionEnd

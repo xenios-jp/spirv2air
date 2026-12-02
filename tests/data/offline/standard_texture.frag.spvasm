@@ -1,0 +1,118 @@
+; Standard 1D sampling, signed and unsigned texture loads, explicit derivatives, and fragment discard.
+               OpCapability Shader
+               OpCapability Sampled1D
+               OpCapability DerivativeControl
+               OpCapability DemoteToHelperInvocation
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %4 "main" %gl_FragCoord %40 %44 %57 %67 %77 %93 %116
+               OpExecutionMode %4 OriginUpperLeft
+               OpDecorate %gl_FragCoord BuiltIn FragCoord
+               OpDecorate %40 Binding 0
+               OpDecorate %40 DescriptorSet 0
+               OpDecorate %44 Binding 3
+               OpDecorate %44 DescriptorSet 0
+               OpDecorate %57 Binding 1
+               OpDecorate %57 DescriptorSet 0
+               OpDecorate %67 Binding 2
+               OpDecorate %67 DescriptorSet 0
+               OpDecorate %77 Binding 4
+               OpDecorate %77 DescriptorSet 0
+               OpDecorate %93 Binding 5
+               OpDecorate %93 DescriptorSet 0
+               OpDecorate %116 Location 0
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+      %float = OpTypeFloat 32
+    %v2float = OpTypeVector %float 2
+    %v4float = OpTypeVector %float 4
+%_ptr_Input_v4float = OpTypePointer Input %v4float
+%gl_FragCoord = OpVariable %_ptr_Input_v4float Input
+       %uint = OpTypeInt 32 0
+        %int = OpTypeInt 32 1
+         %38 = OpTypeImage %float 1D 0 0 0 1 Unknown
+%_ptr_UniformConstant_38 = OpTypePointer UniformConstant %38
+         %40 = OpVariable %_ptr_UniformConstant_38 UniformConstant
+         %42 = OpTypeSampler
+%_ptr_UniformConstant_42 = OpTypePointer UniformConstant %42
+         %44 = OpVariable %_ptr_UniformConstant_42 UniformConstant
+         %46 = OpTypeSampledImage %38
+         %55 = OpTypeImage %int 1D 0 0 0 1 Unknown
+%_ptr_UniformConstant_55 = OpTypePointer UniformConstant %55
+         %57 = OpVariable %_ptr_UniformConstant_55 UniformConstant
+      %int_0 = OpConstant %int 0
+      %v4int = OpTypeVector %int 4
+         %65 = OpTypeImage %int 2D 0 0 0 1 Unknown
+%_ptr_UniformConstant_65 = OpTypePointer UniformConstant %65
+         %67 = OpVariable %_ptr_UniformConstant_65 UniformConstant
+      %v2int = OpTypeVector %int 2
+         %75 = OpTypeImage %int 2D 0 1 0 1 Unknown
+%_ptr_UniformConstant_75 = OpTypePointer UniformConstant %75
+         %77 = OpVariable %_ptr_UniformConstant_75 UniformConstant
+      %int_1 = OpConstant %int 1
+      %v3int = OpTypeVector %int 3
+         %91 = OpTypeImage %uint 3D 0 0 0 1 Unknown
+%_ptr_UniformConstant_91 = OpTypePointer UniformConstant %91
+         %93 = OpVariable %_ptr_UniformConstant_91 UniformConstant
+     %v4uint = OpTypeVector %uint 4
+       %bool = OpTypeBool
+%_ptr_Output_v4float = OpTypePointer Output %v4float
+        %116 = OpVariable %_ptr_Output_v4float Output
+%float_0_125 = OpConstant %float 0.125
+%float_half = OpConstant %float 0.5
+          %4 = OpFunction %void None %3
+          %5 = OpLabel
+         %13 = OpLoad %v4float %gl_FragCoord
+         %14 = OpVectorShuffle %v2float %13 %13 0 1
+         %20 = OpCompositeExtract %float %13 0
+         %23 = OpCompositeExtract %float %13 1
+         %24 = OpFMul %float %20 %23
+         %27 = OpFwidthCoarse %float %24
+         %30 = OpFwidthFine %float %24
+         %36 = OpConvertFToS %int %20
+         %41 = OpLoad %38 %40
+         %45 = OpLoad %42 %44
+         %47 = OpSampledImage %46 %41 %45
+         %51 = OpFMul %float %20 %float_0_125
+         %52 = OpImageSampleImplicitLod %v4float %47 %51 Bias %float_half
+     %sample = OpImageSampleExplicitLod %v4float %47 %51 Grad %float_half %float_0_125
+     %second = OpCompositeExtract %float %sample 0
+      %first = OpCompositeExtract %float %52 0
+        %sum = OpFAdd %float %first %second
+         %53 = OpFMul %float %sum %float_half
+         %58 = OpLoad %55 %57
+         %62 = OpImageFetch %v4int %58 %36 Lod|SignExtend %int_0
+         %63 = OpCompositeExtract %int %62 0
+         %68 = OpLoad %65 %67
+         %71 = OpConvertFToS %v2int %14
+         %72 = OpImageFetch %v4int %68 %71 Lod|SignExtend %int_0
+         %73 = OpCompositeExtract %int %72 0
+         %78 = OpLoad %75 %77
+         %83 = OpBitwiseAnd %int %36 %int_1
+         %85 = OpCompositeExtract %int %71 0
+         %86 = OpCompositeExtract %int %71 1
+         %87 = OpCompositeConstruct %v3int %85 %86 %83
+         %88 = OpImageFetch %v4int %78 %87 Lod|SignExtend %int_0
+         %89 = OpCompositeExtract %int %88 0
+         %94 = OpLoad %91 %93
+         %99 = OpConvertFToS %int %23
+        %100 = OpBitwiseAnd %int %99 %int_1
+        %103 = OpCompositeConstruct %v3int %85 %86 %100
+        %105 = OpImageFetch %v4uint %94 %103 Lod|ZeroExtend %int_0
+        %106 = OpCompositeExtract %uint %105 0
+        %107 = OpBitcast %int %106
+        %112 = OpIEqual %bool %99 %int_0
+               OpSelectionMerge %114 None
+               OpBranchConditional %112 %113 %114
+        %113 = OpLabel
+               OpDemoteToHelperInvocation
+               OpBranch %114
+        %114 = OpLabel
+        %120 = OpIAdd %int %63 %73
+        %122 = OpIAdd %int %120 %89
+        %124 = OpIAdd %int %122 %107
+        %125 = OpConvertSToF %float %124
+        %128 = OpCompositeConstruct %v4float %53 %125 %27 %30
+               OpStore %116 %128
+               OpReturn
+               OpFunctionEnd

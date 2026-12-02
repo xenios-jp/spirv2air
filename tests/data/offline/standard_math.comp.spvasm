@@ -1,0 +1,81 @@
+; Storage-buffer atomics and WGSL determinant, fma and modf built-ins.
+               OpCapability Shader
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %4 "main" %10 %26
+               OpExecutionMode %4 LocalSize 1 1 1
+               OpDecorate %_struct_8 Block
+               OpMemberDecorate %_struct_8 0 Offset 0
+               OpMemberDecorate %_struct_8 1 Offset 4
+               OpMemberDecorate %_struct_8 2 Offset 8
+               OpMemberDecorate %_struct_8 3 Offset 12
+               OpMemberDecorate %_struct_8 4 Offset 16
+               OpMemberDecorate %_struct_8 5 Offset 20
+               OpDecorate %10 Binding 1
+               OpDecorate %10 DescriptorSet 0
+               OpDecorate %_struct_24 Block
+               OpMemberDecorate %_struct_24 0 ColMajor
+               OpMemberDecorate %_struct_24 0 MatrixStride 16
+               OpMemberDecorate %_struct_24 0 NonWritable
+               OpMemberDecorate %_struct_24 0 Offset 0
+               OpDecorate %26 NonWritable
+               OpDecorate %26 Binding 0
+               OpDecorate %26 DescriptorSet 0
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %float = OpTypeFloat 32
+  %_struct_8 = OpTypeStruct %int %int %float %float %float %float
+ %modfResult = OpTypeStruct %float %float
+%_ptr_StorageBuffer__struct_8 = OpTypePointer StorageBuffer %_struct_8
+         %10 = OpVariable %_ptr_StorageBuffer__struct_8 StorageBuffer
+      %int_1 = OpConstant %int 1
+      %int_0 = OpConstant %int 0
+%_ptr_StorageBuffer_int = OpTypePointer StorageBuffer %int
+      %int_9 = OpConstant %int 9
+       %uint = OpTypeInt 32 0
+     %uint_1 = OpConstant %uint 1
+     %uint_0 = OpConstant %uint 0
+      %int_2 = OpConstant %int 2
+    %v4float = OpTypeVector %float 4
+%mat4v4float = OpTypeMatrix %v4float 4
+ %_struct_24 = OpTypeStruct %mat4v4float
+%_ptr_StorageBuffer__struct_24 = OpTypePointer StorageBuffer %_struct_24
+         %26 = OpVariable %_ptr_StorageBuffer__struct_24 StorageBuffer
+%_ptr_StorageBuffer_mat4v4float = OpTypePointer StorageBuffer %mat4v4float
+%_ptr_StorageBuffer_float = OpTypePointer StorageBuffer %float
+      %int_3 = OpConstant %int 3
+      %int_4 = OpConstant %int 4
+      %int_5 = OpConstant %int 5
+     %uint_2 = OpConstant %uint 2
+          %4 = OpFunction %void None %3
+          %5 = OpLabel
+         %14 = OpAccessChain %_ptr_StorageBuffer_int %10 %int_0
+         %19 = OpAtomicExchange %int %14 %uint_1 %uint_0 %int_9
+         %20 = OpAccessChain %_ptr_StorageBuffer_int %10 %int_1
+               OpStore %20 %19
+         %28 = OpAccessChain %_ptr_StorageBuffer_mat4v4float %26 %int_0
+         %29 = OpLoad %mat4v4float %28
+         %30 = OpExtInst %float %1 Determinant %29
+         %32 = OpAccessChain %_ptr_StorageBuffer_float %10 %int_2
+               OpStore %32 %30
+         %34 = OpAccessChain %_ptr_StorageBuffer_float %26 %int_0 %int_0 %uint_0
+         %35 = OpLoad %float %34
+         %36 = OpAccessChain %_ptr_StorageBuffer_float %26 %int_0 %int_1 %uint_1
+         %37 = OpLoad %float %36
+         %39 = OpAccessChain %_ptr_StorageBuffer_float %26 %int_0 %int_2 %uint_2
+         %40 = OpLoad %float %39
+         %41 = OpExtInst %float %1 Fma %35 %37 %40
+         %42 = OpAccessChain %_ptr_StorageBuffer_float %10 %int_3
+               OpStore %42 %41
+ %modfSource = OpAccessChain %_ptr_StorageBuffer_float %26 %int_0 %int_1 %uint_2
+  %modfValue = OpLoad %float %modfSource
+       %split = OpExtInst %modfResult %1 ModfStruct %modfValue
+    %fraction = OpCompositeExtract %float %split 0
+       %whole = OpCompositeExtract %float %split 1
+ %fractionOut = OpAccessChain %_ptr_StorageBuffer_float %10 %int_4
+    %wholeOut = OpAccessChain %_ptr_StorageBuffer_float %10 %int_5
+               OpStore %fractionOut %fraction
+               OpStore %wholeOut %whole
+               OpReturn
+               OpFunctionEnd

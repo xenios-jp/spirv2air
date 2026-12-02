@@ -44,7 +44,8 @@
          %im = OpLoad %img %tex
          %sm = OpLoad %sam %smp
          %si = OpSampledImage %sampled %im %sm
-          %r = OpImageSampleExplicitLod %v4 %si %cc Lod %f0
+    %si_copy = OpCopyObject %sampled %si
+          %r = OpImageSampleExplicitLod %v4 %si_copy %cc Lod %f0
                OpStore %out %r
                OpReturn
                OpFunctionEnd

@@ -1,0 +1,34 @@
+               OpCapability Shader
+               OpExtension "SPV_KHR_terminate_invocation"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %position %color
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %position BuiltIn FragCoord
+               OpDecorate %color Location 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+       %float = OpTypeFloat 32
+      %float4 = OpTypeVector %float 4
+        %zero = OpConstant %float 0
+         %one = OpConstant %float 1
+         %red = OpConstantComposite %float4 %one %zero %zero %one
+       %input = OpTypePointer Input %float4
+      %output = OpTypePointer Output %float4
+    %position = OpVariable %input Input
+       %color = OpVariable %output Output
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %coord = OpLoad %float4 %position
+           %x = OpCompositeExtract %float %coord 0
+       %first = OpFOrdLessThan %bool %x %one
+               OpSelectionMerge %write None
+               OpBranchConditional %first %stop %write
+        %stop = OpLabel
+               OpTerminateInvocation
+       %write = OpLabel
+               OpStore %color %red
+               OpReturn
+               OpFunctionEnd

@@ -1,0 +1,247 @@
+; Check explicit member locations, interpolation, texture and depth sampling, and discard.
+OpCapability Shader
+OpCapability SampledCubeArray
+OpCapability ImageQuery
+OpCapability ImageGatherExtended
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %varyings %frag_coord %source %source_sampler %depth %depth_array %depth_cube %depth_cube_array %compare_sampler %source_ms %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %interface Block
+OpMemberDecorate %interface 0 Location 0
+OpMemberDecorate %interface 0 NoPerspective
+OpMemberDecorate %interface 1 Location 2
+OpMemberDecorate %interface 1 Flat
+OpDecorate %frag_coord BuiltIn FragCoord
+OpDecorate %source DescriptorSet 2
+OpDecorate %source Binding 5
+OpDecorate %source_sampler DescriptorSet 2
+OpDecorate %source_sampler Binding 7
+OpDecorate %depth DescriptorSet 2
+OpDecorate %depth Binding 8
+OpDecorate %depth_array DescriptorSet 2
+OpDecorate %depth_array Binding 9
+OpDecorate %depth_cube DescriptorSet 2
+OpDecorate %depth_cube Binding 10
+OpDecorate %depth_cube_array DescriptorSet 2
+OpDecorate %depth_cube_array Binding 11
+OpDecorate %compare_sampler DescriptorSet 2
+OpDecorate %compare_sampler Binding 12
+OpDecorate %source_ms DescriptorSet 2
+OpDecorate %source_ms Binding 13
+OpDecorate %result_block Block
+OpMemberDecorate %result_block 0 Location 0
+%void = OpTypeVoid
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%float = OpTypeFloat 32
+%float2 = OpTypeVector %float 2
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%int2 = OpTypeVector %int 2
+%uint2 = OpTypeVector %uint 2
+%uint3 = OpTypeVector %uint 3
+%uint4 = OpTypeVector %uint 4
+%matrix = OpTypeMatrix %float2 2
+%coordinates = OpTypeStruct %matrix
+%interface = OpTypeStruct %coordinates %uint
+%result_block = OpTypeStruct %uint4
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%four = OpConstant %uint 4
+%eight = OpConstant %uint 8
+%nine = OpConstant %uint 9
+%ten = OpConstant %uint 10
+%eleven = OpConstant %uint 11
+%sixteen = OpConstant %uint 16
+%twenty_four = OpConstant %uint 24
+%low_pass = OpConstant %uint 64
+%high_pass = OpConstant %uint 128
+%bias = OpConstant %uint 37
+%seed_color = OpConstantComposite %uint4 %bias %zero %zero %zero
+%seed = OpConstantComposite %result_block %seed_color
+%fzero = OpConstant %float 0
+%zero_gradient = OpConstantComposite %float2 %fzero %fzero
+%fminus = OpConstant %float -1
+%fone = OpConstant %float 1
+%ftwo = OpConstant %float 2
+%fhalf = OpConstant %float 0.5
+%halves = OpConstantComposite %float4 %fhalf %fhalf %fhalf %fhalf
+%scale = OpConstant %float 255
+%projected_near = OpConstant %float 0.6
+%far = OpConstant %float 0.7
+%izero = OpConstant %int 0
+%ione = OpConstant %int 1
+%iminus = OpConstant %int -1
+%offset = OpConstantComposite %int2 %ione %izero
+%fetch_offset = OpConstantComposite %int2 %iminus %izero
+%gather_offset_v = OpConstantComposite %int2 %izero %ione
+%gather_origin = OpConstantNull %int2
+%offset_array = OpTypeArray %int2 %four
+%gather_offsets = OpConstantComposite %offset_array %gather_origin %offset %gather_offset_v %fetch_offset
+; Color and depth descriptors deliberately share one unknown-depth image type.
+%image = OpTypeImage %float 2D 2 0 0 1 Unknown
+%ms_image = OpTypeImage %uint 2D 0 0 1 1 Unknown
+%sampled = OpTypeSampledImage %image
+%sampler_type = OpTypeSampler
+%depth_array_image = OpTypeImage %float 2D 1 1 0 1 Unknown
+%depth_cube_image = OpTypeImage %float Cube 1 0 0 1 Unknown
+%depth_cube_array_image = OpTypeImage %float Cube 1 1 0 1 Unknown
+%sampled_array = OpTypeSampledImage %depth_array_image
+%sampled_cube = OpTypeSampledImage %depth_cube_image
+%sampled_cube_array = OpTypeSampledImage %depth_cube_array_image
+%in_interface = OpTypePointer Input %interface
+%in_coord = OpTypePointer Input %float4
+%in_source = OpTypePointer UniformConstant %image
+%in_ms = OpTypePointer UniformConstant %ms_image
+%in_sampler = OpTypePointer UniformConstant %sampler_type
+%in_depth = OpTypePointer UniformConstant %sampled
+%in_depth_array = OpTypePointer UniformConstant %depth_array_image
+%in_depth_cube = OpTypePointer UniformConstant %depth_cube_image
+%in_depth_cube_array = OpTypePointer UniformConstant %depth_cube_array_image
+%out_color = OpTypePointer Output %result_block
+%fn = OpTypeFunction %void
+%varyings = OpVariable %in_interface Input
+%frag_coord = OpVariable %in_coord Input
+%source = OpVariable %in_source UniformConstant
+%source_ms = OpVariable %in_ms UniformConstant
+%source_sampler = OpVariable %in_sampler UniformConstant
+%depth = OpVariable %in_depth UniformConstant
+%depth_array = OpVariable %in_depth_array UniformConstant
+%depth_cube = OpVariable %in_depth_cube UniformConstant
+%depth_cube_array = OpVariable %in_depth_cube_array UniformConstant
+%compare_sampler = OpVariable %in_sampler UniformConstant
+%color = OpVariable %out_color Output %seed
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%coord = OpLoad %float4 %frag_coord
+%fx = OpCompositeExtract %float %coord 0
+%fy = OpCompositeExtract %float %coord 1
+%x = OpConvertFToU %uint %fx
+%y = OpConvertFToU %uint %fy
+%xy = OpIAdd %uint %x %y
+%parity = OpBitwiseAnd %uint %xy %three
+%drop = OpIEqual %bool %parity %two
+OpSelectionMerge %draw None
+OpBranchConditional %drop %discard %draw
+%discard = OpLabel
+OpKill
+%draw = OpLabel
+%input = OpLoad %interface %varyings
+%coords = OpCompositeExtract %float2 %input 0 0 0
+%projected = OpCompositeConstruct %float3 %coords %ftwo
+%secondary_uv = OpCompositeExtract %float2 %input 0 0 1
+%source_image = OpLoad %image %source
+%sampler = OpLoad %sampler_type %source_sampler
+%tex = OpSampledImage %sampled %source_image %sampler
+%rgba = OpImageSampleProjExplicitLod %float4 %tex %projected Lod %fzero
+%gathered = OpImageGather %float4 %tex %coords %zero ConstOffsets %gather_offsets
+%gather_scaled = OpVectorTimesScalar %float4 %gathered %scale
+%gather_rounded = OpFAdd %float4 %gather_scaled %halves
+%gather_texels = OpConvertFToU %uint4 %gather_rounded
+%gather_0 = OpCompositeExtract %uint %gather_texels 0
+%gather_1 = OpCompositeExtract %uint %gather_texels 1
+%gather_2 = OpCompositeExtract %uint %gather_texels 2
+%gather_3 = OpCompositeExtract %uint %gather_texels 3
+%gather_0_bits = OpShiftLeftLogical %uint %gather_0 %sixteen
+%gather_1_bits = OpShiftLeftLogical %uint %gather_1 %twenty_four
+%gather_2_bits = OpShiftLeftLogical %uint %gather_2 %sixteen
+%gather_3_bits = OpShiftLeftLogical %uint %gather_3 %twenty_four
+%gather_rg = OpBitwiseOr %uint %gather_0_bits %gather_1_bits
+%gather_ba = OpBitwiseOr %uint %gather_2_bits %gather_3_bits
+%primary_red = OpCompositeExtract %float %rgba 0
+%secondary = OpImageSampleExplicitLod %float4 %tex %secondary_uv Lod %fzero
+%secondary_red = OpCompositeExtract %float %secondary 0
+%red_sum = OpFAdd %float %primary_red %secondary_red
+%red = OpFMul %float %red_sum %fhalf
+%scaled = OpFMul %float %red %scale
+%rounded = OpFAdd %float %scaled %fhalf
+%value = OpConvertFToU %uint %rounded
+%initial = OpLoad %result_block %color
+%initial_red = OpCompositeExtract %uint %initial 0 0
+%biased_red = OpIAdd %uint %value %initial_red
+%packed_red = OpBitwiseOr %uint %biased_red %gather_rg
+%coords_i = OpCompositeConstruct %uint2 %x %y
+%fetch_x = OpIAdd %uint %x %one
+%fetch_coords = OpCompositeConstruct %uint2 %fetch_x %y
+%raw_image = OpImage %image %tex
+%raw_texel = OpImageFetch %float4 %raw_image %fetch_coords Lod|ConstOffset %zero %fetch_offset
+%raw_red = OpCompositeExtract %float %raw_texel 0
+%raw_scaled = OpFMul %float %raw_red %scale
+%raw_rounded = OpFAdd %float %raw_scaled %fhalf
+%texel = OpConvertFToU %uint %raw_rounded
+%depth_tex = OpLoad %sampled %depth
+%low_compare = OpImageSampleProjDrefImplicitLod %float %depth_tex %projected %projected_near
+%high_compare = OpImageSampleDrefExplicitLod %float %depth_tex %coords %far Lod %fzero
+%low = OpConvertFToU %uint %low_compare
+%high = OpConvertFToU %uint %high_compare
+%low_value = OpIMul %uint %low %low_pass
+%high_value = OpIMul %uint %high %high_pass
+%depth_bits = OpBitwiseOr %uint %low_value %high_value
+%layer = OpBitwiseAnd %uint %x %one
+%layer_f = OpConvertUToF %float %layer
+%face = OpBitwiseAnd %uint %y %one
+%positive = OpINotEqual %bool %face %zero
+%direction_x = OpSelect %float %positive %fone %fminus
+%direction = OpCompositeConstruct %float3 %direction_x %fzero %fzero
+%array_uv = OpCompositeConstruct %float3 %coords %layer_f
+%cube_array_uv = OpCompositeConstruct %float4 %direction %layer_f
+%comparison_sampler = OpLoad %sampler_type %compare_sampler
+%array_image = OpLoad %depth_array_image %depth_array
+%cube_image = OpLoad %depth_cube_image %depth_cube
+%cube_array_image = OpLoad %depth_cube_array_image %depth_cube_array
+%array_tex = OpSampledImage %sampled_array %array_image %comparison_sampler
+%cube_tex = OpSampledImage %sampled_cube %cube_image %comparison_sampler
+%cube_array_tex = OpSampledImage %sampled_cube_array %cube_array_image %comparison_sampler
+%array_compare = OpImageSampleDrefExplicitLod %float %array_tex %array_uv %fhalf Grad|ConstOffset %zero_gradient %zero_gradient %offset
+%cube_compare = OpImageSampleDrefImplicitLod %float %cube_tex %direction %fhalf
+%cube_array_compare = OpImageSampleDrefExplicitLod %float %cube_array_tex %cube_array_uv %fhalf Lod %fzero
+%cube_array_gather = OpImageDrefGather %float4 %cube_array_tex %cube_array_uv %fhalf
+%cube_gather_first = OpCompositeExtract %float %cube_array_gather 0
+%cube_gather_result = OpConvertFToU %uint %cube_gather_first
+%cube_gather_bit = OpShiftLeftLogical %uint %cube_gather_result %eleven
+%array_result = OpConvertFToU %uint %array_compare
+%cube_result = OpConvertFToU %uint %cube_compare
+%cube_array_result = OpConvertFToU %uint %cube_array_compare
+%array_bit = OpShiftLeftLogical %uint %array_result %eight
+%cube_bit = OpShiftLeftLogical %uint %cube_result %nine
+%cube_array_bit = OpShiftLeftLogical %uint %cube_array_result %ten
+%array_bits = OpBitwiseOr %uint %array_bit %cube_array_bit
+%cube_sample_bits = OpBitwiseOr %uint %depth_bits %cube_bit
+%cube_bits = OpBitwiseOr %uint %cube_sample_bits %cube_gather_bit
+%compares = OpBitwiseOr %uint %array_bits %cube_bits
+%array_size = OpImageQuerySizeLod %uint3 %array_image %zero
+%cube_size = OpImageQuerySizeLod %uint2 %cube_image %zero
+%cube_levels = OpImageQueryLevels %uint %cube_image
+%cube_extents = OpCompositeConstruct %uint3 %cube_size %cube_levels
+%cube_array_size = OpImageQuerySizeLod %uint3 %cube_array_image %zero
+%array_extents = OpIAdd %uint3 %array_size %cube_array_size
+%extents = OpIAdd %uint3 %array_extents %cube_extents
+%width = OpCompositeExtract %uint %extents 0
+%height = OpCompositeExtract %uint %extents 1
+%layers = OpCompositeExtract %uint %extents 2
+%width_bits = OpShiftLeftLogical %uint %width %eight
+%height_bits = OpShiftLeftLogical %uint %height %sixteen
+%layers_bits = OpShiftLeftLogical %uint %layers %twenty_four
+%extents_bits = OpBitwiseOr %uint %width_bits %height_bits
+%packed_size = OpBitwiseOr %uint %extents_bits %layers_bits
+%packed_texel = OpBitwiseOr %uint %texel %packed_size
+%material = OpCompositeExtract %uint %input 1
+%combined = OpIAdd %uint %material %compares
+%packed_compare = OpBitwiseOr %uint %combined %gather_ba
+%multisampled = OpLoad %ms_image %source_ms
+%sample_id = OpBitwiseAnd %uint %x %three
+%ms_read = OpImageFetch %uint4 %multisampled %coords_i Sample %sample_id
+%ms_count = OpImageQuerySamples %uint %multisampled
+%ms_value = OpCompositeExtract %uint %ms_read 0
+%ms_value_bits = OpShiftLeftLogical %uint %ms_value %eight
+%ms_count_bits = OpShiftLeftLogical %uint %ms_count %sixteen
+%ms_bits = OpBitwiseOr %uint %ms_value_bits %ms_count_bits
+%packed_alpha = OpBitwiseOr %uint %ms_bits %one
+%result = OpCompositeConstruct %uint4 %packed_red %packed_compare %packed_texel %packed_alpha
+%out = OpCompositeConstruct %result_block %result
+OpStore %color %out
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,125 @@
+; Check half conversions, multiply-add, signed remainders, and GLSL math intrinsics.
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability FMAKHR
+               OpExtension "SPV_KHR_fma"
+         %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %workgroup %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+               OpDecorate %workgroup BuiltIn WorkgroupId
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+         %int = OpTypeInt 32 1
+       %float = OpTypeFloat 32
+        %half = OpTypeFloat 16
+       %bool2 = OpTypeVector %bool 2
+       %uint3 = OpTypeVector %uint 3
+      %float2 = OpTypeVector %float 2
+       %half2 = OpTypeVector %half 2
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+       %three = OpConstant %uint 3
+        %four = OpConstant %uint 4
+        %five = OpConstant %uint 5
+     %minus3i = OpConstant %int -3
+     %minus2i = OpConstant %int -2
+         %tie = OpConstant %float 1.00048828125
+      %oddTie = OpConstant %float 1.00146484375
+     %large16 = OpConstant %half 64.0625
+      %near16 = OpConstant %half 0.9990234375
+    %minus64h = OpConstant %half -64
+       %zeroH = OpConstant %half 0
+        %oneH = OpConstant %half 1
+        %twoH = OpConstant %half 2
+   %minusOneH = OpConstant %half -1
+    %halfone5 = OpConstant %half 1.5
+    %halfzero5 = OpConstant %half 0.5
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+       %input = OpTypePointer Input %uint3
+    %blockPtr = OpTypePointer StorageBuffer %block
+     %wordPtr = OpTypePointer StorageBuffer %uint
+    %workgroup = OpVariable %input Input
+       %output = OpVariable %blockPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %group = OpLoad %uint3 %workgroup
+       %index = OpCompositeExtract %uint %group 0
+       %extra = OpConvertUToF %float %index
+       %first = OpFAdd %float %tie %extra
+      %second = OpFAdd %float %oddTie %extra
+    %narrowed = OpFConvert %half %first
+     %widened = OpFConvert %float %narrowed
+        %vecf = OpCompositeConstruct %float2 %first %second
+        %vech = OpFConvert %half2 %vecf
+     %vecWide = OpFConvert %float2 %vech
+      %vecOut = OpFConvert %half2 %vecWide
+      %signed = OpBitcast %int %index
+    %negative = OpIAdd %int %signed %minus3i
+    %positive = OpIAdd %uint %index %five
+        %negH = OpConvertSToF %half %negative
+        %posH = OpConvertUToF %half %positive
+      %intOut = OpCompositeConstruct %half2 %negH %posH
+          %x = OpFAdd %half %large16 %narrowed
+         %hx = OpFSub %half %x %narrowed
+       %fused = OpExtInst %half %glsl Fma %hx %near16 %minus64h
+          %vx = OpCompositeConstruct %half2 %hx %halfone5
+          %vy = OpCompositeConstruct %half2 %near16 %halfone5
+          %vz = OpCompositeConstruct %half2 %minus64h %halfzero5
+     %fused2 = OpFmaKHR %half2 %vx %vy %vz
+      %fusedY = OpCompositeExtract %half %fused2 1
+      %fmaOut = OpCompositeConstruct %half2 %fused %fusedY
+       %bits0 = OpBitcast %uint %widened
+       %bits1 = OpBitcast %uint %vecOut
+       %bits2 = OpBitcast %uint %intOut
+; The product rounds to 64 in binary16. Fusing the following addition would retain a nonzero residual.
+     %product = OpFMul %half %hx %near16
+         %sum = OpFAdd %half %product %minus64h
+    %unfusedOk = OpFOrdEqual %bool %sum %zeroH
+         %rem = OpFRem %half %negH %twoH
+         %mod = OpFMod %half %negH %twoH
+       %remOk = OpFOrdEqual %bool %rem %minusOneH
+       %modOk = OpFOrdEqual %bool %mod %oneH
+     %remModOk = OpLogicalAnd %bool %remOk %modOk
+     %arithOk = OpLogicalAnd %bool %unfusedOk %remModOk
+     %negFrac = OpFAdd %half %negH %halfzero5
+     %posFrac = OpFAdd %half %posH %halfzero5
+    %signed32 = OpConvertFToS %int %negFrac
+  %unsigned32 = OpConvertFToU %uint %posFrac
+         %sOk = OpIEqual %bool %signed32 %minus2i
+         %uOk = OpIEqual %bool %unsigned32 %five
+      %castOk = OpLogicalAnd %bool %sOk %uOk
+        %pair = OpCompositeConstruct %half2 %negFrac %posFrac
+     %floored = OpExtInst %half2 %glsl Floor %pair
+       %floor = OpFOrdEqual %bool2 %floored %intOut
+     %floorOk = OpAll %bool %floor
+        %base = OpFAdd %half %mod %oneH
+       %power = OpExtInst %half %glsl Pow %base %twoH
+   %powerBits = OpConvertFToU %uint %power
+       %powOk = OpIEqual %bool %powerBits %four
+      %glslOk = OpLogicalAnd %bool %floorOk %powOk
+      %moreOk = OpLogicalAnd %bool %castOk %glslOk
+       %allOk = OpLogicalAnd %bool %arithOk %moreOk
+     %fmaBits = OpBitcast %uint %fmaOut
+       %bits3 = OpSelect %uint %allOk %fmaBits %zero
+          %p0 = OpAccessChain %wordPtr %output %zero %zero
+          %p1 = OpAccessChain %wordPtr %output %zero %one
+          %p2 = OpAccessChain %wordPtr %output %zero %two
+          %p3 = OpAccessChain %wordPtr %output %zero %three
+               OpStore %p0 %bits0
+               OpStore %p1 %bits1
+               OpStore %p2 %bits2
+               OpStore %p3 %bits3
+               OpReturn
+               OpFunctionEnd

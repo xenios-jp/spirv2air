@@ -1,0 +1,59 @@
+; Sample and gather from a color cube and the second layer of a color cube array.
+OpCapability Shader
+OpCapability SampledCubeArray
+OpCapability ImageQuery
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %output
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %cube DescriptorSet 0
+OpDecorate %cube Binding 0
+OpDecorate %cube_array DescriptorSet 0
+OpDecorate %cube_array Binding 1
+OpDecorate %output Location 0
+%void = OpTypeVoid
+%function = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%uint4 = OpTypeVector %uint 4
+%float2 = OpTypeVector %float 2
+%float3 = OpTypeVector %float 3
+%float4 = OpTypeVector %float 4
+%one = OpConstant %int 1
+%three = OpConstant %int 3
+%zero = OpConstant %float 0
+%positive_x = OpConstant %float 1
+%off_center = OpConstant %float 0.125
+%direction = OpConstantComposite %float3 %positive_x %off_center %off_center
+%array_direction = OpConstantComposite %float4 %positive_x %off_center %off_center %positive_x
+%cube_type = OpTypeImage %float Cube 0 0 0 1 Unknown
+%array_type = OpTypeImage %uint Cube 0 1 0 1 Unknown
+%sampled_cube = OpTypeSampledImage %cube_type
+%sampled_array = OpTypeSampledImage %array_type
+%cube_ptr = OpTypePointer UniformConstant %sampled_cube
+%array_ptr = OpTypePointer UniformConstant %sampled_array
+%output_ptr = OpTypePointer Output %float4
+%cube = OpVariable %cube_ptr UniformConstant
+%cube_array = OpVariable %array_ptr UniformConstant
+%output = OpVariable %output_ptr Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%c = OpLoad %sampled_cube %cube
+%a = OpLoad %sampled_array %cube_array
+%c_sample = OpImageSampleImplicitLod %float4 %c %direction
+%c_gather = OpImageGather %float4 %c %direction %one
+%a_sample = OpImageSampleExplicitLod %uint4 %a %array_direction Lod %zero
+%a_gather = OpImageGather %uint4 %a %array_direction %three
+%lod = OpImageQueryLod %float2 %a %direction
+%clamped = OpCompositeExtract %float %lod 0
+%red = OpCompositeExtract %float %c_sample 0
+%x = OpFAdd %float %red %clamped
+%y = OpCompositeExtract %float %c_gather 0
+%uz = OpCompositeExtract %uint %a_sample 2
+%uw = OpCompositeExtract %uint %a_gather 1
+%z = OpConvertUToF %float %uz
+%w = OpConvertUToF %float %uw
+%result = OpCompositeConstruct %float4 %x %y %z %w
+OpStore %output %result
+OpReturn
+OpFunctionEnd

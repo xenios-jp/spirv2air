@@ -1,19 +1,18 @@
 // spirv2air: SPIR-V -> Apple AIR -> metallib.
 //
-// Vertex, fragment and tessellation-evaluation modules use the graphics argument-buffer layout in Options
-// unless Options::directBindings is set on a fragment module. GLCompute modules always use direct Metal
-// resource bindings. The output entry point is named "main".
+// Graphics stages use the argument-buffer layout in Options by default. Vertex and fragment can also use direct bindings.
+// Compute uses direct bindings. The generated Metal function is named "main".
 // Unsupported constructs return a diagnostic in Result::error. See the public README for the supported subset.
 #pragma once
 #include <cstddef>
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace spirv2air {
-
 // Identifies the output format for caches: two builds with the same kVersion must produce byte-identical output
 // for the same input. Bump it with every change that changes any output byte.
 inline constexpr char kVersion[] = "spirv2air 1.0.9";
@@ -25,20 +24,42 @@ inline constexpr char kVersion[] = "spirv2air 1.0.9";
 inline constexpr char kSpirv2airExtSet[] = "NonSemantic.spirv2air";
 inline constexpr uint32_t kSpirv2airKeepBranch = 1;
 
+enum class FunctionConstantType { Bool, Int32, UInt32, Float32 };
+
+union FunctionConstantValue {
+  bool boolean;
+  int32_t i32;
+  uint32_t u32;
+  float f32;
+};
+
+struct FunctionConstant {
+  uint32_t specId;
+  FunctionConstantType type;
+  FunctionConstantValue defaultValue;  // The type discriminator selects the active union member.
+};
+
 struct Result {
   std::vector<uint8_t> metallib;  // one function, "main"
   std::string error;              // empty on success
+  // Metal slot for the OpArrayLength size table, or -1 when absent. Bind 64-bit byte ranges
+  // (little-endian uint2) indexed by the queried storage buffer slots, starting at their binding offsets.
+  int bufferSizeBuffer = -1;
+  std::array<uint32_t, 3> workgroupSize = {1, 1, 1};  // Resolved dimensions for compute shaders.
+  // Specialization constants emitted as Metal function constants, sorted by SpecId.
+  std::vector<FunctionConstant> functionConstants;
   bool ok() const { return error.empty(); }
 };
 
-// Where one SPIR-V (descriptor set, binding) goes in a direct-binding module (GLCompute, or Fragment with
-// Options::directBindings). This has the shape of SPIRV-Cross's MSLResourceBinding: the kind of the variable
-// at (set, binding) selects which index is used, so one entry can serve a buffer and a texture that share a
-// (set, binding) across modules.
+// Direct Metal slots for a SPIR-V descriptor set and binding.
+// A descriptor with multiple compatible SPIR-V variables uses one mapping.
+// The resource type selects the namespace. Each slot is the base for a fixed descriptor array.
+// A combined image sampler uses both texture and sampler slots.
 struct ResourceBinding {
   uint32_t set = 0, binding = 0;
-  uint32_t buffer = 0;   // [[buffer(n)]]: storage buffers, and uniform buffers
-  uint32_t texture = 0;  // [[texture(n)]]: sampled images and storage images
+  uint32_t buffer = 0;   // [[buffer(n)]]: first slot of a fixed buffer array, or a single buffer
+  uint32_t texture = 0;  // [[texture(n)]]: sampled and storage images
+  uint32_t sampler = 0;  // [[sampler(n)]]: separate and combined samplers
 };
 
 // Graphics resource layout. Defaults preserve the original xenia integration contract. This is a host ABI,
@@ -100,28 +121,33 @@ struct GraphicsBindings {
   uint32_t framebufferFetchMask = 0;
 };
 
-// Target platform. The default, macOS 14, reproduces the original output byte for byte. iOS and iOS Simulator write
-// the triple, AIR version and metallib header that Apple's toolchain writes for the same deployment target. The
-// generated code is identical on all three; only the module triple, air.version and the container header differ.
+// The platform and deployment target determine the metallib format, AIR version, and intrinsic ABI.
 enum class Platform { MacOS, IOS, IOSSimulator };
 
 // Conversion policy for GLSL.std.450 PackHalf2x16. This does not affect
 // QuantizeToF16 or other floating-point operations. Include it in cache keys.
 enum class HalfPackingRounding { NearestEven, TowardZero };
 
+// Values match the SPIR-V execution model enumerants.
+enum class ExecutionModel : uint32_t { Vertex = 0, TessellationEvaluation = 2, Fragment = 4, GLCompute = 5 };
+
+enum class GraphicsBindingMode {
+  ArgumentBuffers,          // Original graphics resource and varying ABI.
+  DirectFragmentResources,  // Direct fragment resources with the original varying ABI.
+  Direct                   // Direct resources and location-based stage varyings.
+};
+
 struct Options {
   Platform platform = Platform::MacOS;
-  // Minimum OS version (macOS or iOS, per platform). 0.0 selects the default: macOS 14 or iOS 18, which is also the
-  // iOS floor; older versions are raised to it. The AIR version follows it as Apple's compiler does: macOS 2.6 up to
-  // 14, 2.7 for 15, 2.8 from 26; iOS 2.7 for 18, 2.8 from 26.
+  // Zero selects macOS 14.0, iOS 18.0, or iOS Simulator 18.0.
   uint16_t minOsMajor = 0, minOsMinor = 0;
-  // Used by GLCompute modules, and by Fragment modules when directBindings is true. A resource without an entry is an error.
+  // Maps resources in compute and direct-binding graphics stages. Each used resource must have a mapping.
   std::vector<ResourceBinding> bindings;
-  // [[buffer(n)]] of the push constant block (a constant-address-space buffer; bind it with setBytes). -1: none.
+  // [[buffer(n)]] of the push constant block in compute and direct-binding graphics stages.
+  // Bind the original SPIR-V byte layout in constant address space. -1: none.
   int pushConstantBuffer = -1;
-  // Use direct Metal resource bindings (Options::bindings and pushConstantBuffer) instead of the graphics
-  // argument-buffer layout on Fragment modules. Ignored by GLCompute (which always uses direct bindings).
-  bool directBindings = false;
+  // Selects the graphics resource and varying ABI. Compute always uses direct resource bindings.
+  GraphicsBindingMode graphicsBindingMode = GraphicsBindingMode::ArgumentBuffers;
   // Thread constant jumps through a switch-based dispatch loop (including the Xenos loop emitted by xenia).
   // Enabled by default; disabling preserves the original dispatch control flow. This option affects output bytes.
   bool jumpThread = true;
@@ -132,8 +158,20 @@ struct Options {
   bool vertexIndexRelativeToBase = true;
   bool positionInfToNan = true;
   HalfPackingRounding halfPackingRounding = HalfPackingRounding::NearestEven;
+  bool flipVertexY = false;
+  bool convertClipDepth = false;
+  // Select an entry point by name and, when needed, execution model. Omitted selectors match any entry.
+  // Exactly one entry point must match. Each call emits one Metal function named "main".
+  std::optional<std::string> entryPoint;
+  std::optional<ExecutionModel> executionModel;
+  // Preserve eligible scalar SpecIds as Metal function constants. Values needed during translation are baked.
+  // Supply an override or the default provided by Result::functionConstants at specialization time.
+  bool useMetalFunctionConstants = false;
+  // When false, retain reachable helper functions and their calls in AIR.
+  bool inlineFunctions = true;
 };
 
+// Translate validated SPIR-V into a metallib using the caller's Metal slot assignments.
 Result translate(const uint32_t* words, size_t word_count, const Options& options = {});
 
 }  // namespace spirv2air

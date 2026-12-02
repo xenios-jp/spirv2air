@@ -1,0 +1,67 @@
+; Copy between adjacent components of the same boolean vector and check the remaining components with the full mask.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %workgroup %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %workgroup BuiltIn WorkgroupId
+               OpDecorate %outArray ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %bool = OpTypeBool
+       %uint3 = OpTypeVector %uint 3
+       %bool4 = OpTypeVector %bool 4
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+        %four = OpConstant %uint 4
+       %eight = OpConstant %uint 8
+        %true = OpConstantTrue %bool
+       %false = OpConstantFalse %bool
+        %bits = OpConstantComposite %bool4 %true %false %true %false
+      %record = OpTypeStruct %bool4
+        %init = OpConstantComposite %record %bits
+     %outArray = OpTypeArray %uint %four
+        %block = OpTypeStruct %outArray
+        %input = OpTypePointer Input %uint3
+     %blockPtr = OpTypePointer StorageBuffer %block
+      %wordPtr = OpTypePointer StorageBuffer %uint
+    %recordPtr = OpTypePointer Function %record
+    %vectorPtr = OpTypePointer Function %bool4
+      %lanePtr = OpTypePointer Function %bool
+    %workgroup = OpVariable %input Input
+       %output = OpVariable %blockPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %local = OpVariable %recordPtr Function %init
+       %group = OpLoad %uint3 %workgroup
+       %index = OpCompositeExtract %uint %group 0
+       %other = OpBitwiseXor %uint %index %one
+      %source = OpAccessChain %lanePtr %local %zero %index
+      %vector = OpAccessChain %vectorPtr %local %zero
+      %target = OpInBoundsAccessChain %lanePtr %vector %other
+       %alias = OpCopyObject %lanePtr %target
+               OpCopyMemory %alias %source
+               OpCopyMemory %alias %target
+      %actual = OpLoad %bool4 %vector
+          %b0 = OpCompositeExtract %bool %actual 0
+          %b1 = OpCompositeExtract %bool %actual 1
+          %b2 = OpCompositeExtract %bool %actual 2
+          %b3 = OpCompositeExtract %bool %actual 3
+          %m0 = OpSelect %uint %b0 %one %zero
+          %m1 = OpSelect %uint %b1 %two %zero
+          %m2 = OpSelect %uint %b2 %four %zero
+          %m3 = OpSelect %uint %b3 %eight %zero
+         %low = OpBitwiseOr %uint %m0 %m1
+        %high = OpBitwiseOr %uint %m2 %m3
+        %mask = OpBitwiseOr %uint %low %high
+     %address = OpAccessChain %wordPtr %output %zero %index
+               OpStore %address %mask
+               OpReturn
+               OpFunctionEnd

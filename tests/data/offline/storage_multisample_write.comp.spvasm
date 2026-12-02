@@ -1,0 +1,27 @@
+; A valid Vulkan write to a sample. Metal's multisampled texture ABI cannot encode it.
+OpCapability Shader
+OpCapability StorageImageMultisample
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 0
+OpDecorate %image NonReadable
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint2 = OpTypeVector %uint 2
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%sample = OpConstant %uint 1
+%origin = OpConstantNull %uint2
+%texel = OpConstantNull %float4
+%ms = OpTypeImage %float 2D 0 0 1 2 Rgba16f
+%image_ptr = OpTypePointer UniformConstant %ms
+%image = OpVariable %image_ptr UniformConstant
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%dst = OpLoad %ms %image
+OpImageWrite %dst %origin %texel Sample %sample
+OpReturn
+OpFunctionEnd

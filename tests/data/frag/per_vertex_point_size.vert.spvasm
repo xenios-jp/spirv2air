@@ -1,0 +1,43 @@
+; Declare point size in gl_PerVertex. The second draw keeps Metal's default one-pixel point size.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main "main" %vertex %builtins
+               OpDecorate %vertex BuiltIn VertexIndex
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 BuiltIn Position
+               OpMemberDecorate %block 0 Invariant
+               OpMemberDecorate %block 1 BuiltIn PointSize
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+      %float4 = OpTypeVector %float 4
+       %uzero = OpConstant %uint 0
+        %uone = OpConstant %uint 1
+        %zero = OpConstant %float 0
+         %one = OpConstant %float 1
+        %four = OpConstant %float 4
+      %center = OpConstantComposite %float4 %zero %zero %zero %one
+       %block = OpTypeStruct %float4 %float
+        %inTy = OpTypePointer Input %uint
+     %outVec = OpTypePointer Output %float4
+    %outSize = OpTypePointer Output %float
+   %outBlock = OpTypePointer Output %block
+     %vertex = OpVariable %inTy Input
+   %builtins = OpVariable %outBlock Output
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+         %id = OpLoad %uint %vertex
+      %first = OpIEqual %bool %id %uzero
+        %pos = OpAccessChain %outVec %builtins %uzero
+               OpStore %pos %center
+               OpSelectionMerge %done None
+               OpBranchConditional %first %setSize %done
+    %setSize = OpLabel
+       %size = OpAccessChain %outSize %builtins %uone
+               OpStore %size %four
+               OpBranch %done
+       %done = OpLabel
+               OpReturn
+               OpFunctionEnd

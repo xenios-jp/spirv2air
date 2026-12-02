@@ -77,7 +77,8 @@ OpCapability ImageQuery
          %h2 = OpCompositeConstruct %uint2 %hx %hy
          %hc = OpBitcast %int2 %h2
         %imf = OpLoad %img_f %tex_f
-         %tf = OpImageFetch %float4 %imf %c Lod %i0
+   %imf_copy = OpCopyObject %img_f %imf
+         %tf = OpImageFetch %float4 %imf_copy %c Lod %i0
          %bf = OpBitcast %uint4 %tf
         %imu = OpLoad %img_u %tex_u
          %tu = OpImageFetch %uint4 %imu %c Lod %i0
@@ -100,8 +101,8 @@ OpCapability ImageQuery
          %i7 = OpIAdd %uint %i4 %u3
          %o3 = OpAccessChain %p_un_u4 %out %u0 %i7
                OpStore %o3 %b1
-         %size = OpImageQuerySizeLod %uint2 %imf %i1
-         %levels = OpImageQueryLevels %uint %imf
+         %size = OpImageQuerySizeLod %uint2 %imf_copy %i1
+         %levels = OpImageQueryLevels %uint %imf_copy
          %samples = OpImageQuerySamples %uint %imm
          %msize = OpImageQuerySize %uint2 %imm
          %q = OpCompositeConstruct %uint4 %size %levels %samples

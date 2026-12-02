@@ -1,0 +1,94 @@
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability FloatControls2
+               OpExtension "SPV_KHR_float_controls2"
+   OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpExecutionModeId %main FPFastMathDefault %float %zero
+               OpExecutionModeId %main FPFastMathDefault %half %zero
+         OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %float = OpTypeFloat 32
+        %half = OpTypeFloat 16
+      %bool4 = OpTypeVector %bool 4
+      %half4 = OpTypeVector %half 4
+       %true = OpConstantTrue %bool
+      %false = OpConstantFalse %bool
+   %expected = OpConstantComposite %bool4 %true %true %false %false
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+        %four = OpConstant %uint 4
+        %fOne = OpConstant %float 1
+        %hOne = OpConstant %half 1
+    %zeroSign = OpConstant %uint 2147483648
+     %nanBits = OpConstant %uint 2143289344
+       %aBase = OpConstant %uint 1065353217
+       %cBase = OpConstant %uint 3212836866
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %localTy = OpTypePointer Input %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %localTy Input
+      %output = OpVariable %blockTy StorageBuffer
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+      %isZero = OpIEqual %bool %lane %zero
+       %isOne = OpIEqual %bool %lane %one
+       %isTwo = OpIEqual %bool %lane %two
+    %zeroBits = OpSelect %uint %isZero %zeroSign %zero
+     %floatNZ = OpBitcast %float %zeroBits
+      %negMul = OpFMul %float %floatNZ %fOne
+      %mulBits = OpBitcast %uint %negMul
+        %negZ = OpBitcast %float %zeroSign
+         %inf = OpFDiv %float %fOne %negZ
+      %infBits = OpBitcast %uint %inf
+        %halfZ = OpFConvert %half %negZ
+      %halfMul = OpFMul %half %halfZ %hOne
+     %expanded = OpFConvert %float %halfMul
+      %halfBits = OpBitcast %uint %expanded
+      %halfOk = OpIEqual %bool %halfBits %zeroSign
+          %nan = OpBitcast %float %nanBits
+       %nanAdd = OpFAdd %float %nan %floatNZ
+        %nanOk = OpIsNan %bool %nanAdd
+; Check both infinity signs and reject finite values and NaN in the vector form.
+      %halfInf = OpFConvert %half %inf
+   %halfPosInf = OpFNegate %half %halfInf
+      %halfNaN = OpFConvert %half %nanAdd
+    %scalarInf = OpIsInf %bool %halfInf
+       %inputs = OpCompositeConstruct %half4 %halfInf %halfPosInf %halfZ %halfNaN
+       %isInf4 = OpIsInf %bool4 %inputs
+      %matches = OpLogicalEqual %bool4 %isInf4 %expected
+        %allOk = OpAll %bool %matches
+        %infOk = OpLogicalAnd %bool %scalarInf %allOk
+   %zeroAndNaN = OpLogicalAnd %bool %halfOk %nanOk
+      %special = OpLogicalAnd %bool %zeroAndNaN %infOk
+      %passed = OpSelect %uint %special %one %zero
+
+; Rounding the product separately makes it cancel the addend exactly. Fusing leaves a nonzero residual.
+       %aBits = OpIAdd %uint %aBase %lane
+       %delta = OpIMul %uint %lane %two
+       %cBits = OpIAdd %uint %cBase %delta
+           %a = OpBitcast %float %aBits
+           %c = OpBitcast %float %cBits
+     %product = OpFMul %float %a %a
+          %sum = OpFAdd %float %product %c
+      %sumBits = OpBitcast %uint %sum
+       %latter = OpSelect %uint %isTwo %passed %sumBits
+      %part012 = OpSelect %uint %isOne %infBits %latter
+       %result = OpSelect %uint %isZero %mulBits %part012
+          %ptr = OpAccessChain %wordTy %output %zero %lane
+               OpStore %ptr %result
+               OpReturn
+               OpFunctionEnd

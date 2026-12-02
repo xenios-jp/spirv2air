@@ -43,7 +43,7 @@ static id<MTLLibrary> compileSpirv(id<MTLDevice> device, const char* path, const
 
 int main(int argc, char** argv) {
   @autoreleasepool {
-    if (argc != 4) return 2;
+    if (argc != 8) return 2;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return 77;
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
     // ---- Test 2: Direct-binding Fragment with FragDepth + FragStencilRefEXT
     {
       spirv2air::Options opts;
-      opts.directBindings = true;
+      opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::DirectFragmentResources;
       opts.pushConstantBuffer = 0;
       opts.bindings = {
           {0, 0, 1, 0},
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
     // ---- Test 3: Direct-binding Fragment with Float16 half4 bit-exact color output
     {
       spirv2air::Options opts;
-      opts.directBindings = true;
+      opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::DirectFragmentResources;
       opts.pushConstantBuffer = 0;
       id<MTLLibrary> lib = compileSpirv(device, argv[3], opts);
       if (!lib) return 1;
@@ -292,7 +292,164 @@ int main(int argc, char** argv) {
       }
     }
 
-    std::printf("PASS: image_write + direct_stencil + direct_half\n");
+    // Perform the exchange in one fragment, then read back the old value and the updated buffer.
+    {
+      spirv2air::Options opts;
+      opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::DirectFragmentResources;
+      opts.bindings = {{0, 0, 0}};
+      id<MTLLibrary> lib = compileSpirv(device, argv[4], opts);
+      if (!lib) return 1;
+
+      MTLRenderPipelineDescriptor* pdesc = [MTLRenderPipelineDescriptor new];
+      pdesc.vertexFunction = vs_fn;
+      pdesc.fragmentFunction = [lib newFunctionWithName:@"main"];
+      pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+      id<MTLRenderPipelineState> pipe = [device newRenderPipelineStateWithDescriptor:pdesc error:&error];
+      if (!pipe) return std::fprintf(stderr, "exchange pipe: %s\n", error.description.UTF8String), 1;
+
+      const uint32_t initial[] = {37, 0};
+      id<MTLBuffer> state = [device newBufferWithBytes:initial length:sizeof(initial) options:MTLResourceStorageModeShared];
+      MTLTextureDescriptor* rtDesc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:1 height:1 mipmapped:NO];
+      rtDesc.usage = MTLTextureUsageRenderTarget;
+      id<MTLTexture> rt = [device newTextureWithDescriptor:rtDesc];
+      if (!state || !rt) return 1;
+
+      MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = rt;
+      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pipe];
+      [enc setFragmentBuffer:state offset:0 atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      if (cb.error) return std::fprintf(stderr, "exchange cb: %s\n", cb.error.description.UTF8String), 1;
+
+      const auto* result = static_cast<const uint32_t*>(state.contents);
+      if (result[0] != 91 || result[1] != initial[0])
+        return std::fprintf(stderr, "atomic exchange: stored %u and returned %u\n", result[0], result[1]), 1;
+    }
+
+    // Plain Fwidth checks the sum of the absolute derivatives. The explicit derivatives use x*y to distinguish adjacent pixel slopes.
+    for (int fixture = 5; fixture < argc - 1; ++fixture) {
+      spirv2air::Options opts;
+      opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::DirectFragmentResources;
+      id<MTLLibrary> lib = compileSpirv(device, argv[fixture], opts);
+      if (!lib) return 1;
+
+      MTLRenderPipelineDescriptor* pdesc = [MTLRenderPipelineDescriptor new];
+      pdesc.vertexFunction = vs_fn;
+      pdesc.fragmentFunction = [lib newFunctionWithName:@"main"];
+      pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+      id<MTLRenderPipelineState> pipe = [device newRenderPipelineStateWithDescriptor:pdesc error:&error];
+      if (!pipe) return std::fprintf(stderr, "fwidth pipe: %s\n", error.description.UTF8String), 1;
+
+      constexpr unsigned size = 4;
+      MTLTextureDescriptor* rtDesc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                                                             width:size height:size mipmapped:NO];
+      rtDesc.usage = MTLTextureUsageRenderTarget;
+      rtDesc.storageMode = MTLStorageModeShared;
+      id<MTLTexture> rt = [device newTextureWithDescriptor:rtDesc];
+      if (!rt) return 1;
+
+      MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = rt;
+      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      id<MTLCommandBuffer> cb = [queue commandBuffer];
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pipe];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      if (cb.error) return std::fprintf(stderr, "fwidth cb: %s\n", cb.error.description.UTF8String), 1;
+
+      constexpr float implicit[] = {5.f, 2.f, 3.f, 2.f};
+      float pixels[size * size][4] = {};
+      [rt getBytes:pixels bytesPerRow:size * sizeof(pixels[0])
+          fromRegion:MTLRegionMake2D(0, 0, size, size) mipmapLevel:0];
+      for (unsigned p = 0; p < size * size; ++p) {
+        const unsigned column = p % size, row = p / size;
+        const float x = float(column) + 0.5f, y = float(row) + 0.5f;
+        const float coarse = float((column & ~1u) + (row & ~1u)) + 1.f;
+        const float controlled[] = {y, x, x + y, 2.f * coarse};
+        const float* expected = fixture == 5 ? implicit : controlled;
+        for (unsigned c = 0; c < 4; ++c) {
+          if (pixels[p][c] != expected[c])
+            return std::fprintf(stderr, "%s pixel %u channel %u: %g != %g\n",
+                                argv[fixture], p, c, pixels[p][c], expected[c]), 1;
+        }
+      }
+    }
+
+    // Bind the first element of the 10-slot array and a separate texture at the next slot.
+    {
+      MTLTextureDescriptor* inputDesc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                             width:1 height:1 mipmapped:NO];
+      inputDesc.usage = MTLTextureUsageShaderRead;
+      inputDesc.storageMode = MTLStorageModeShared;
+      id<MTLTexture> first = [device newTextureWithDescriptor:inputDesc];
+      id<MTLTexture> next = [device newTextureWithDescriptor:inputDesc];
+      inputDesc.usage = MTLTextureUsageRenderTarget;
+      id<MTLTexture> target = [device newTextureWithDescriptor:inputDesc];
+      id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+      if (!first || !next || !target || !sampler) return 1;
+      const auto pixel = MTLRegionMake2D(0, 0, 1, 1);
+      const uint8_t red[] = {255, 0, 0, 0}, green[] = {0, 255, 0, 255};
+      [first replaceRegion:pixel mipmapLevel:0 withBytes:red bytesPerRow:sizeof(red)];
+      [next replaceRegion:pixel mipmapLevel:0 withBytes:green bytesPerRow:sizeof(green)];
+
+      for (uint16_t minOS : {10, 14}) {
+        spirv2air::Options opts;
+        opts.graphicsBindingMode = spirv2air::GraphicsBindingMode::Direct;
+        opts.minOsMajor = minOS;
+        opts.minOsMinor = minOS == 10 ? 15 : 0;
+        opts.bindings = {{0, 0}, {0, 1, 0, 10}, {1, 0}};
+        id<MTLLibrary> lib = compileSpirv(device, argv[7], opts);
+        if (!lib) return 1;
+
+        MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
+        desc.vertexFunction = vs_fn;
+        desc.fragmentFunction = [lib newFunctionWithName:@"main"];
+        desc.colorAttachments[0].pixelFormat = target.pixelFormat;
+        id<MTLRenderPipelineState> pipe = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+        if (!pipe) return std::fprintf(stderr, "texture array pipeline: %s\n", error.description.UTF8String), 1;
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+        [encoder setRenderPipelineState:pipe];
+        [encoder setFragmentTexture:first atIndex:0];
+        [encoder setFragmentTexture:next atIndex:10];
+        [encoder setFragmentSamplerState:sampler atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [encoder endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        if (commands.error)
+          return std::fprintf(stderr, "texture array draw: %s\n", commands.error.description.UTF8String), 1;
+
+        uint8_t actual[4] = {};
+        const uint8_t expected[] = {255, 255, 0, 255};
+        [target getBytes:actual bytesPerRow:sizeof(actual) fromRegion:pixel mipmapLevel:0];
+        if (std::memcmp(actual, expected, sizeof(actual)) != 0)
+          return std::fprintf(stderr, "texture array pixel: %u %u %u %u\n",
+                              actual[0], actual[1], actual[2], actual[3]), 1;
+      }
+    }
+
+    std::puts("PASS: image_write + direct_stencil + direct_half + fragment_atomic_exchange + fragment_fwidth + fragment_derivative_controls + descriptor_texture_array");
     return 0;
   }
 }

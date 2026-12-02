@@ -1,0 +1,68 @@
+; Each invocation writes eight results for one set of runtime operands.
+               OpCapability Shader
+        %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %grid %input %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %grid BuiltIn GlobalInvocationId
+               OpDecorate %rows ArrayStride 16
+               OpDecorate %buffer Block
+               OpMemberDecorate %buffer 0 Offset 0
+               OpDecorate %input DescriptorSet 0
+               OpDecorate %input Binding 0
+               OpDecorate %input NonWritable
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 1
+               OpDecorate %output NonReadable
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+         %int = OpTypeInt 32 1
+        %uint = OpTypeInt 32 0
+        %vec3 = OpTypeVector %uint 3
+        %vec4 = OpTypeVector %uint 4
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+        %rows = OpTypeRuntimeArray %vec4
+      %buffer = OpTypeStruct %rows
+     %gridPtr = OpTypePointer Input %vec3
+      %bufPtr = OpTypePointer StorageBuffer %buffer
+      %rowPtr = OpTypePointer StorageBuffer %vec4
+        %grid = OpVariable %gridPtr Input
+       %input = OpVariable %bufPtr StorageBuffer
+      %output = OpVariable %bufPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+     %global = OpLoad %vec3 %grid
+          %i = OpCompositeExtract %uint %global 0
+    %address = OpAccessChain %rowPtr %input %zero %i
+        %row = OpLoad %vec4 %address
+       %base = OpCompositeExtract %uint %row 0
+     %insert = OpCompositeExtract %uint %row 1
+     %offset = OpCompositeExtract %uint %row 2
+      %count = OpCompositeExtract %uint %row 3
+ %signedBase = OpBitcast %int %base
+    %reverse = OpBitReverse %uint %base
+ %population = OpBitCount %uint %base
+   %signedEx = OpBitFieldSExtract %int %signedBase %offset %count
+ %unsignedEx = OpBitFieldUExtract %uint %base %offset %count
+       %with = OpBitFieldInsert %uint %base %insert %offset %count
+  %signedMsb = OpExtInst %int %glsl FindSMsb %signedBase
+%unsignedMsb = OpExtInst %int %glsl FindUMsb %base
+        %lsb = OpExtInst %int %glsl FindILsb %signedBase
+%signExBits = OpBitcast %uint %signedEx
+    %sMsBits = OpBitcast %uint %signedMsb
+    %uMsBits = OpBitcast %uint %unsignedMsb
+    %lsbBits = OpBitcast %uint %lsb
+     %first = OpCompositeConstruct %vec4 %reverse %population %signExBits %unsignedEx
+    %second = OpCompositeConstruct %vec4 %with %sMsBits %uMsBits %lsbBits
+      %r0 = OpIMul %uint %i %two
+      %r1 = OpIAdd %uint %r0 %one
+ %firstOut = OpAccessChain %rowPtr %output %zero %r0
+%secondOut = OpAccessChain %rowPtr %output %zero %r1
+               OpStore %firstOut %first
+               OpStore %secondOut %second
+               OpReturn
+               OpFunctionEnd

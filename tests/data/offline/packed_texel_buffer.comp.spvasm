@@ -1,0 +1,68 @@
+; Exercise sampled, signed, and read-write texel buffers across a 4096-texel row boundary.
+OpCapability Shader
+OpCapability SampledBuffer
+OpCapability ImageBuffer
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %source %signed_source %target %rw
+OpExecutionMode %main LocalSize 4 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %source DescriptorSet 0
+OpDecorate %source Binding 3
+OpDecorate %signed_source DescriptorSet 0
+OpDecorate %signed_source Binding 7
+OpDecorate %signed_source NonWritable
+OpDecorate %target DescriptorSet 0
+OpDecorate %target Binding 9
+OpDecorate %target NonReadable
+OpDecorate %rw DescriptorSet 0
+OpDecorate %rw Binding 11
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%float = OpTypeFloat 32
+%uint3 = OpTypeVector %uint 3
+%uint4 = OpTypeVector %uint 4
+%int4 = OpTypeVector %int 4
+%float4 = OpTypeVector %float 4
+%zero = OpConstant %float 0
+%one = OpConstant %uint 1
+%offset = OpConstant %int -1
+%sampled = OpTypeImage %uint Buffer 0 0 0 1 Unknown
+%signed_storage = OpTypeImage %int Buffer 0 0 0 2 R32i
+%float_storage = OpTypeImage %float Buffer 0 0 0 2 R32f
+%uint_storage = OpTypeImage %uint Buffer 0 0 0 2 R32ui
+%ptr_gid = OpTypePointer Input %uint3
+%ptr_sampled = OpTypePointer UniformConstant %sampled
+%ptr_signed = OpTypePointer UniformConstant %signed_storage
+%ptr_float = OpTypePointer UniformConstant %float_storage
+%ptr_uint = OpTypePointer UniformConstant %uint_storage
+%fn = OpTypeFunction %void
+%gid = OpVariable %ptr_gid Input
+%source = OpVariable %ptr_sampled UniformConstant
+%signed_source = OpVariable %ptr_signed UniformConstant
+%target = OpVariable %ptr_float UniformConstant
+%rw = OpVariable %ptr_uint UniformConstant
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%tid = OpLoad %uint3 %gid
+%i = OpCompositeExtract %uint %tid 0
+%input = OpLoad %sampled %source
+%read_write = OpLoad %uint_storage %rw
+%coordinate = OpIAdd %uint %i %one
+%u = OpImageFetch %uint4 %input %coordinate ConstOffset %offset
+%old = OpImageRead %uint4 %read_write %i
+%updated = OpIAdd %uint4 %u %old
+OpImageWrite %read_write %i %updated
+%saved = OpImageRead %uint4 %read_write %i
+%simage = OpLoad %signed_storage %signed_source
+%s = OpImageRead %int4 %simage %coordinate ConstOffset %offset
+%s0 = OpCompositeExtract %int %s 0
+%saved0 = OpCompositeExtract %uint %saved 0
+%sf = OpConvertSToF %float %s0
+%uf = OpConvertUToF %float %saved0
+%sum = OpFAdd %float %sf %uf
+%color = OpCompositeConstruct %float4 %sum %zero %zero %zero
+%output = OpLoad %float_storage %target
+OpImageWrite %output %coordinate %color ConstOffset %offset
+OpReturn
+OpFunctionEnd

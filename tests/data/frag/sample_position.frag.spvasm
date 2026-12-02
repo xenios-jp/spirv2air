@@ -1,0 +1,31 @@
+; Declare only SamplePosition and check the sample coordinates and the fractional part of FragCoord.
+                 OpCapability Shader
+                 OpCapability SampleRateShading
+           %glsl = OpExtInstImport "GLSL.std.450"
+                 OpMemoryModel Logical GLSL450
+                 OpEntryPoint Fragment %main "main" %sample %coordinate %output
+                 OpExecutionMode %main OriginUpperLeft
+                 OpDecorate %sample BuiltIn SamplePosition
+                 OpDecorate %coordinate BuiltIn FragCoord
+                 OpDecorate %output Location 0
+           %void = OpTypeVoid
+             %fn = OpTypeFunction %void
+          %float = OpTypeFloat 32
+         %float2 = OpTypeVector %float 2
+         %float4 = OpTypeVector %float 4
+       %sampleTy = OpTypePointer Input %float2
+        %coordTy = OpTypePointer Input %float4
+       %outputTy = OpTypePointer Output %float4
+         %sample = OpVariable %sampleTy Input
+     %coordinate = OpVariable %coordTy Input
+         %output = OpVariable %outputTy Output
+           %main = OpFunction %void None %fn
+          %entry = OpLabel
+            %pos = OpLoad %float2 %sample
+           %frag = OpLoad %float4 %coordinate
+             %xy = OpVectorShuffle %float2 %frag %frag 0 1
+       %fraction = OpExtInst %float2 %glsl Fract %xy
+          %color = OpCompositeConstruct %float4 %pos %fraction
+                 OpStore %output %color
+                 OpReturn
+                 OpFunctionEnd

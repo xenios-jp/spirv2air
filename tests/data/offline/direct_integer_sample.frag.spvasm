@@ -1,0 +1,54 @@
+; Sample from signed and unsigned textures through a shared sampler.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %pixel
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %signed_texture DescriptorSet 0
+OpDecorate %signed_texture Binding 0
+OpDecorate %unsigned_texture DescriptorSet 0
+OpDecorate %unsigned_texture Binding 1
+OpDecorate %nearest DescriptorSet 0
+OpDecorate %nearest Binding 2
+OpDecorate %pixel Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%i4 = OpTypeVector %int 4
+%u4 = OpTypeVector %uint 4
+%float = OpTypeFloat 32
+%f4 = OpTypeVector %float 4
+%f2 = OpTypeVector %float 2
+%zero = OpConstant %float 0
+%half = OpConstant %float 0.5
+%uv = OpConstantComposite %f2 %half %half
+%itex = OpTypeImage %int 2D 0 0 0 1 Unknown
+%utex = OpTypeImage %uint 2D 0 0 0 1 Unknown
+%isampled = OpTypeSampledImage %itex
+%usampled = OpTypeSampledImage %utex
+%sampler = OpTypeSampler
+%iptr = OpTypePointer UniformConstant %itex
+%uptr = OpTypePointer UniformConstant %utex
+%sptr = OpTypePointer UniformConstant %sampler
+%optr = OpTypePointer Output %f4
+%signed_texture = OpVariable %iptr UniformConstant
+%unsigned_texture = OpVariable %uptr UniformConstant
+%nearest = OpVariable %sptr UniformConstant
+%pixel = OpVariable %optr Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%i = OpLoad %itex %signed_texture
+%u = OpLoad %utex %unsigned_texture
+%s = OpLoad %sampler %nearest
+%si = OpSampledImage %isampled %i %s
+%su = OpSampledImage %usampled %u %s
+%isamp = OpImageSampleExplicitLod %i4 %si %uv Lod %zero
+%usamp = OpImageSampleExplicitLod %u4 %su %uv Lod %zero
+%ix = OpCompositeExtract %int %isamp 0
+%ux = OpCompositeExtract %uint %usamp 0
+%red = OpConvertSToF %float %ix
+%green = OpConvertUToF %float %ux
+%out = OpCompositeConstruct %f4 %red %green %zero %half
+OpStore %pixel %out
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,62 @@
+; Compare native and relative vertex indices, and read back the instance index and both draw base values.
+OpCapability Shader
+OpCapability DrawParameters
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %vertex %instance %base_vertex %base_instance %position %values
+OpDecorate %vertex BuiltIn VertexIndex
+OpDecorate %instance BuiltIn InstanceIndex
+OpDecorate %base_vertex BuiltIn BaseVertex
+OpDecorate %base_instance BuiltIn BaseInstance
+OpDecorate %per_vertex Block
+OpMemberDecorate %per_vertex 0 BuiltIn Position
+OpDecorate %values Location 0
+OpDecorate %values Flat
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%per_vertex = OpTypeStruct %float4
+%in_int = OpTypePointer Input %int
+%in_uint = OpTypePointer Input %uint
+%out_float4 = OpTypePointer Output %float4
+%out_per_vertex = OpTypePointer Output %per_vertex
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%fzero = OpConstant %float 0
+%fone = OpConstant %float 1
+%fminusone = OpConstant %float -1
+%fthree = OpConstant %float 3
+%vertex = OpVariable %in_uint Input
+%instance = OpVariable %in_uint Input
+%base_vertex = OpVariable %in_int Input
+%base_instance = OpVariable %in_uint Input
+%position = OpVariable %out_per_vertex Output
+%values = OpVariable %out_float4 Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %uint %vertex
+%iid = OpLoad %uint %instance
+%signed_base = OpLoad %int %base_vertex
+%ibase = OpLoad %uint %base_instance
+%lane = OpUMod %uint %id %three
+%lane_x = OpIEqual %bool %lane %one
+%lane_y = OpIEqual %bool %lane %two
+%x = OpSelect %float %lane_x %fthree %fminusone
+%y = OpSelect %float %lane_y %fthree %fminusone
+%pos = OpCompositeConstruct %float4 %x %y %fzero %fone
+%group = OpUDiv %uint %id %three
+%group_float = OpConvertUToF %float %group
+%instance_float = OpConvertUToF %float %iid
+%base_float = OpConvertSToF %float %signed_base
+%instance_base_float = OpConvertUToF %float %ibase
+%result = OpCompositeConstruct %float4 %group_float %instance_float %base_float %instance_base_float
+%position_member = OpAccessChain %out_float4 %position %zero
+OpStore %position_member %pos
+OpStore %values %result
+OpReturn
+OpFunctionEnd

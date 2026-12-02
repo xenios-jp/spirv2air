@@ -1,0 +1,22 @@
+; The Vulkan memory model has no shared storage in this kernel.
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpMemoryModel Logical Vulkan
+               OpEntryPoint GLCompute %main "main" %local
+               OpExecutionMode %main LocalSize 4 1 1
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+          %wg = OpConstant %uint 2
+       %value = OpConstant %uint 19
+   %semantics = OpConstant %uint 264
+      %slotTy = OpTypePointer Private %uint
+       %local = OpVariable %slotTy Private
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+               OpStore %local %value
+               OpMemoryBarrier %wg %semantics
+               OpControlBarrier %wg %wg %semantics
+               OpReturn
+               OpFunctionEnd

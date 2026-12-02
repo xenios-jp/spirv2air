@@ -1,0 +1,74 @@
+               OpCapability Shader
+               OpCapability ReplicatedCompositesEXT
+               OpExtension "SPV_EXT_replicated_composites"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %group %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %group BuiltIn WorkgroupId
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+       %uint2 = OpTypeVector %uint 2
+       %uint3 = OpTypeVector %uint 3
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+       %three = OpConstant %uint 3
+        %four = OpConstant %uint 4
+       %seven = OpConstant %uint 7
+      %eleven = OpConstant %uint 11
+    %thirteen = OpConstant %uint 13
+   %seventeen = OpConstant %uint 17
+       %array = OpTypeArray %uint %three
+        %pair = OpTypeStruct %uint %uint
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+    %constVec = OpConstantCompositeReplicateEXT %uint2 %seven
+    %constArr = OpConstantCompositeReplicateEXT %array %thirteen
+   %constPair = OpConstantCompositeReplicateEXT %pair %seventeen
+     %groupTy = OpTypePointer Input %uint3
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %group = OpVariable %groupTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+         %gid = OpLoad %uint3 %group
+       %index = OpCompositeExtract %uint %gid 0
+       %value = OpIAdd %uint %index %eleven
+        %rVec = OpCompositeConstructReplicateEXT %uint2 %value
+        %rArr = OpCompositeConstructReplicateEXT %array %value
+       %rPair = OpCompositeConstructReplicateEXT %pair %value
+         %cv0 = OpCompositeExtract %uint %constVec 0
+         %cv1 = OpCompositeExtract %uint %constVec 1
+         %ca0 = OpCompositeExtract %uint %constArr 0
+         %ca2 = OpCompositeExtract %uint %constArr 2
+         %cp0 = OpCompositeExtract %uint %constPair 0
+         %cp1 = OpCompositeExtract %uint %constPair 1
+         %rv1 = OpCompositeExtract %uint %rVec 1
+         %ra2 = OpCompositeExtract %uint %rArr 2
+         %rp0 = OpCompositeExtract %uint %rPair 0
+         %rp1 = OpCompositeExtract %uint %rPair 1
+          %r0 = OpIAdd %uint %cv0 %cv1
+       %arrSum = OpIAdd %uint %ca0 %ca2
+      %pairSum = OpIAdd %uint %cp0 %cp1
+          %r1 = OpIAdd %uint %arrSum %pairSum
+          %r2 = OpIAdd %uint %rv1 %ra2
+          %r3 = OpIAdd %uint %rp0 %rp1
+          %p0 = OpAccessChain %wordTy %output %zero %zero
+          %p1 = OpAccessChain %wordTy %output %zero %one
+          %p2 = OpAccessChain %wordTy %output %zero %two
+          %p3 = OpAccessChain %wordTy %output %zero %three
+               OpStore %p0 %r0
+               OpStore %p1 %r1
+               OpStore %p2 %r2
+               OpStore %p3 %r3
+               OpReturn
+               OpFunctionEnd

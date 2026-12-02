@@ -1,0 +1,19 @@
+; The shader uses workgroup-shared memory and has no control barrier that can absorb the memory barrier.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %scratch
+               OpExecutionMode %main LocalSize 1 1 1
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+          %wg = OpConstant %uint 2
+         %one = OpConstant %uint 1
+   %semantics = OpConstant %uint 264
+      %slotTy = OpTypePointer Workgroup %uint
+     %scratch = OpVariable %slotTy Workgroup
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+               OpStore %scratch %one
+               OpMemoryBarrier %wg %semantics
+               OpReturn
+               OpFunctionEnd

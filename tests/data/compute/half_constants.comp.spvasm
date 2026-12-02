@@ -1,0 +1,57 @@
+; Write the raw bits of half-precision constants, covering normal and subnormal values, negative zero, infinities, and NaN.
+               OpCapability Shader
+               OpCapability Float16
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %workgroup %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %workgroup BuiltIn WorkgroupId
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %half = OpTypeFloat 16
+       %uint3 = OpTypeVector %uint 3
+       %half2 = OpTypeVector %half 2
+        %zero = OpConstant %uint 0
+        %four = OpConstant %uint 4
+         %pos = OpConstant %half 0x1.8p+0
+         %neg = OpConstant %half -0x1p-1
+         %sub = OpConstant %half 0x1p-24
+     %negzero = OpConstant %half -0x0p+0
+      %posinf = OpConstant %half 0x1p+16
+      %neginf = OpConstant %half -0x1p+16
+      %posnan = OpConstant %half 0x1.8p+16
+      %negnan = OpConstant %half -0x1.8p+16
+     %normals = OpConstantComposite %half2 %pos %neg
+      %minima = OpConstantComposite %half2 %sub %negzero
+ %infinities = OpConstantComposite %half2 %posinf %neginf
+         %nans = OpConstantComposite %half2 %posnan %negnan
+       %pairs = OpTypeArray %half2 %four
+   %constants = OpConstantComposite %pairs %normals %minima %infinities %nans
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+       %input = OpTypePointer Input %uint3
+    %blockPtr = OpTypePointer StorageBuffer %block
+     %wordPtr = OpTypePointer StorageBuffer %uint
+    %tablePtr = OpTypePointer Function %pairs
+     %pairPtr = OpTypePointer Function %half2
+    %workgroup = OpVariable %input Input
+       %output = OpVariable %blockPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %table = OpVariable %tablePtr Function %constants
+       %group = OpLoad %uint3 %workgroup
+       %index = OpCompositeExtract %uint %group 0
+        %pair = OpAccessChain %pairPtr %table %index
+       %value = OpLoad %half2 %pair
+        %bits = OpBitcast %uint %value
+     %address = OpAccessChain %wordPtr %output %zero %index
+               OpStore %address %bits
+               OpReturn
+               OpFunctionEnd

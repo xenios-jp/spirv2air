@@ -1,0 +1,56 @@
+; Dynamically index adjacent boolean elements so at least one address lacks four-byte alignment.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %workgroup %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %workgroup BuiltIn WorkgroupId
+               OpDecorate %outArray ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+        %bool = OpTypeBool
+       %uint3 = OpTypeVector %uint 3
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+         %two = OpConstant %uint 2
+        %four = OpConstant %uint 4
+        %seed = OpConstant %uint 37
+     %outArray = OpTypeArray %uint %four
+      %inArray = OpTypeArray %bool %four
+        %true = OpConstantTrue %bool
+       %false = OpConstantFalse %bool
+        %bits = OpConstantComposite %inArray %true %false %true %false
+        %block = OpTypeStruct %outArray
+        %input = OpTypePointer Input %uint3
+     %blockPtr = OpTypePointer StorageBuffer %block
+      %wordPtr = OpTypePointer StorageBuffer %uint
+     %arrayPtr = OpTypePointer Function %inArray
+  %variablePtr = OpTypePointer Function %bool
+    %workgroup = OpVariable %input Input
+       %output = OpVariable %blockPtr StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+       %local = OpVariable %arrayPtr Function %bits
+       %group = OpLoad %uint3 %workgroup
+       %index = OpCompositeExtract %uint %group 0
+       %other = OpBitwiseXor %uint %index %one
+      %source = OpAccessChain %variablePtr %local %index
+      %target = OpAccessChain %variablePtr %local %other
+               OpCopyMemory %target %source
+       %value = OpIAdd %uint %seed %index
+     %members = OpLoad %inArray %local
+          %b1 = OpCompositeExtract %bool %members 1
+          %b3 = OpCompositeExtract %bool %members 3
+       %first = OpULessThan %bool %index %two
+     %updated = OpSelect %bool %first %b1 %b3
+     %checked = OpSelect %uint %updated %value %zero
+     %address = OpAccessChain %wordPtr %output %zero %index
+               OpStore %address %checked
+               OpReturn
+               OpFunctionEnd

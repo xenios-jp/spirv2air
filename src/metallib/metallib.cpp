@@ -2,6 +2,7 @@
 
 #include <CommonCrypto/CommonDigest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -88,23 +89,35 @@ size_t library_size(const Function* fns, size_t n) {
 }
 
 Version air_version(Platform platform, Version os) {
-  if (platform != Platform::MacOS) return {2, uint16_t(os.major >= 26 ? 8 : 7)};
-  return {2, uint16_t(os.major >= 26 ? 8 : os.major >= 15 ? 7 : 6)};
+  if (os.major >= 26) return {2, 8};
+  if (platform == Platform::MacOS) {
+    if (os.major <= 10) return {2, 2};
+    return {2, uint16_t(std::min<uint16_t>(os.major, 15) - 8)};
+  }
+  const uint16_t floor = platform == Platform::IOSSimulator ? 13 : 12;
+  return {2, uint16_t(std::clamp<uint16_t>(os.major, floor, 18) - 11)};
 }
 
 Target make_target(Platform platform, Version min_os) {
-  const uint16_t floor = platform == Platform::MacOS ? 14 : 18;
-  if (min_os.major < floor) min_os = {floor, 0};
+  const Version floor = platform == Platform::MacOS ? Version{10, 15}
+                        : platform == Platform::IOS ? Version{12, 0} : Version{13, 0};
+  if (min_os.major == 0) min_os = {uint16_t(platform == Platform::MacOS ? 14 : 18), 0};
+  if (min_os < floor) min_os = floor;
+  const Version air = air_version(platform, min_os);
   Target t;
   t.platform = platform == Platform::MacOS ? 0x8001 : 0x0001;
-  t.os = platform == Platform::MacOS ? 0x81 : platform == Platform::IOS ? 0x82 : 0x87;
+  t.os = air < Version{2, 4} ? 0
+         : platform == Platform::MacOS ? 0x81 : platform == Platform::IOS ? 0x82 : 0x87;
   t.os_version = min_os;
-  t.file_version = {2, uint16_t(air_version(platform, min_os).minor + 1)};
+  t.file_version = {2, uint16_t(air.minor + (air.minor < 6 ? 2 : 1))};
   return t;
 }
 
 const char* triple(Platform platform, Version os, char* buf, size_t size) {
-  snprintf(buf, size, "air64_v2%u-apple-%s%u.%u.0%s", air_version(platform, os).minor,
+  const Version air = air_version(platform, os);
+  char arch[16] = "air64";
+  if (!(air < Version{2, 3})) snprintf(arch, sizeof arch, "air64_v2%u", air.minor);
+  snprintf(buf, size, "%s-apple-%s%u.%u.0%s", arch,
            platform == Platform::MacOS ? "macosx" : "ios", os.major, os.minor,
            platform == Platform::IOSSimulator ? "-simulator" : "");
   return buf;
@@ -128,8 +141,8 @@ size_t write(uint8_t* out, const Target& t, const Function* fns, size_t n) {
   c.u16(t.file_version.minor);
   c.u8(t.file_type);
   c.u8(t.os);
-  c.u16(t.os_version.major);
-  c.u16(t.os_version.minor);
+  c.u16(t.os ? t.os_version.major : 0);
+  c.u16(t.os ? t.os_version.minor : 0);
   c.u64(total);
   c.u64(l.funclist_off);
   c.u64(l.funclist_entries);

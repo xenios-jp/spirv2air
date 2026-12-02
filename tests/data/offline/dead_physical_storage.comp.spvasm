@@ -1,0 +1,32 @@
+; The dead entry declares a physical pointer in an unused block. The live entry writes through it.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_EXT_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %dead "dead"
+               OpEntryPoint GLCompute %live "live"
+               OpExecutionMode %dead LocalSize 1 1 1
+               OpExecutionMode %live LocalSize 1 1 1
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+       %zero = OpConstant %uint 0
+      %value = OpConstant %uint 23
+      %ptr_t = OpTypePointer PhysicalStorageBuffer %uint
+      %block = OpTypeStruct %ptr_t
+      %blk_p = OpTypePointer PushConstant %block
+      %ptr_p = OpTypePointer PushConstant %ptr_t
+      %input = OpVariable %blk_p PushConstant
+       %dead = OpFunction %void None %fn
+          %d = OpLabel
+               OpReturn
+               OpFunctionEnd
+       %live = OpFunction %void None %fn
+          %l = OpLabel
+      %field = OpAccessChain %ptr_p %input %zero
+     %target = OpLoad %ptr_t %field
+               OpStore %target %value Aligned 4
+               OpReturn
+               OpFunctionEnd

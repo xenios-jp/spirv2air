@@ -277,7 +277,8 @@ int report(const char* test, unsigned row, unsigned col, const float* in, float 
   return 0;
 }
 
-int testGlslCompute(id<MTLDevice> device, id<MTLCommandQueue> queue, const char* path) {
+int testGlslCompute(id<MTLDevice> device, id<MTLCommandQueue> queue, const char* path,
+                    spirv2air::Options translateOptions = {}) {
   constexpr unsigned kRows = 128, kStride = 221;
   NSError* error = nil;
   MTLCompileOptions* options = [MTLCompileOptions new];
@@ -296,9 +297,8 @@ int testGlslCompute(id<MTLDevice> device, id<MTLCommandQueue> queue, const char*
       [device newComputePipelineStateWithFunction:[source newFunctionWithName:@"ref"] error:&error];
   if (!reference) return fprintf(stderr, "reference pipeline: %s\n", error.description.UTF8String), 1;
   std::vector<uint32_t> words = readWords(path);
-  spirv2air::Options translateOptions;
   translateOptions.bindings = {{0, 0, 0, 0}, {0, 1, 1, 0}};
-  spirv2air::Result r = spirv2air::translate(words.data(), words.size(), translateOptions);
+  auto r = spirv2air::translate(words.data(), words.size(), translateOptions);
   if (!r.ok()) return fprintf(stderr, "translate failed: %s\n", r.error.c_str()), 1;
   dispatch_data_t blob = dispatch_data_create(r.metallib.data(), r.metallib.size(), nullptr, nullptr);
   id<MTLLibrary> lib = [device newLibraryWithData:blob error:&error];
@@ -505,7 +505,7 @@ int testGuard(id<MTLDevice> device, id<MTLCommandQueue> queue, GuardStage stage,
     std::vector<uint32_t> words = readWords(path);
     spirv2air::Options options;
     if (stage == GuardStage::Compute) options.bindings = {{0, 0, 0, 0}, {0, 1, 1, 0}};
-    spirv2air::Result r = spirv2air::translate(words.data(), words.size(), options);
+    auto r = spirv2air::translate(words.data(), words.size(), options);
     if (!r.ok()) return fprintf(stderr, "translate failed: %s\n", r.error.c_str()), 1;
     NSError* error = nil;
     dispatch_data_t blob = dispatch_data_create(r.metallib.data(), r.metallib.size(), nullptr, nullptr);
@@ -620,6 +620,10 @@ int main(int argc, const char** argv) {
     id<MTLCommandQueue> queue = [device newCommandQueue];
     int status = testIeee(device, queue, argv[1]);
     status |= testGlslCompute(device, queue, argv[2]);
+    spirv2air::Options minimumTarget;
+    minimumTarget.minOsMajor = 10;
+    minimumTarget.minOsMinor = 15;
+    status |= testGlslCompute(device, queue, argv[2], minimumTarget);
     status |= testGlslFragment(device, queue, argv[3]);
     status |= testGuard(device, queue, GuardStage::Fragment, argv[4]);
     status |= testGuard(device, queue, GuardStage::Vertex, argv[5]);

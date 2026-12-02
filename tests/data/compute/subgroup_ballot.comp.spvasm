@@ -1,0 +1,66 @@
+               OpCapability Shader
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformBallot
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %local %output
+               OpExecutionMode %main LocalSize 4 1 1
+               OpDecorate %local BuiltIn LocalInvocationIndex
+               OpDecorate %words ArrayStride 4
+               OpDecorate %block Block
+               OpMemberDecorate %block 0 Offset 0
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %bool = OpTypeBool
+        %uint = OpTypeInt 32 0
+       %uint4 = OpTypeVector %uint 4
+         %yes = OpConstantTrue %bool
+        %zero = OpConstant %uint 0
+         %one = OpConstant %uint 1
+       %scope = OpConstant %uint 3
+        %four = OpConstant %uint 4
+       %eight = OpConstant %uint 8
+    %electBit = OpConstant %uint 65536
+    %errorBit = OpConstant %uint 2147483648
+       %words = OpTypeArray %uint %four
+       %block = OpTypeStruct %words
+     %localTy = OpTypePointer Input %uint
+     %blockTy = OpTypePointer StorageBuffer %block
+      %wordTy = OpTypePointer StorageBuffer %uint
+       %local = OpVariable %localTy Input
+      %output = OpVariable %blockTy StorageBuffer
+
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+        %lane = OpLoad %uint %local
+        %parity = OpBitwiseAnd %uint %lane %one
+        %odd = OpINotEqual %bool %parity %zero
+         %all = OpGroupNonUniformBallot %uint4 %scope %odd
+        %base = OpCompositeExtract %uint %all 0
+       %high1 = OpCompositeExtract %uint %all 1
+       %high2 = OpCompositeExtract %uint %all 2
+       %high3 = OpCompositeExtract %uint %all 3
+       %highA = OpBitwiseOr %uint %high1 %high2
+        %high = OpBitwiseOr %uint %highA %high3
+    %highZero = OpIEqual %bool %high %zero
+        %flag = OpSelect %uint %highZero %zero %errorBit
+               OpSelectionMerge %merge None
+               OpBranchConditional %odd %active %merge
+      %active = OpLabel
+        %mask = OpGroupNonUniformBallot %uint4 %scope %yes
+      %picked = OpGroupNonUniformElect %bool %scope
+      %subset = OpCompositeExtract %uint %mask 0
+     %shifted = OpShiftLeftLogical %uint %subset %eight
+        %lead = OpSelect %uint %picked %electBit %zero
+        %part = OpBitwiseOr %uint %shifted %lead
+               OpBranch %merge
+       %merge = OpLabel
+        %bits = OpPhi %uint %part %active %zero %entry
+     %result0 = OpBitwiseOr %uint %base %bits
+      %result = OpBitwiseOr %uint %result0 %flag
+         %ptr = OpAccessChain %wordTy %output %zero %lane
+               OpStore %ptr %result
+               OpReturn
+               OpFunctionEnd

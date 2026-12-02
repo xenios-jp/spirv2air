@@ -1,0 +1,47 @@
+; Sample with projected 4D coordinates using both implicit and explicit LOD.
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %out
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %out Location 0
+               OpMemberDecorate %Block 0 Offset 0
+               OpDecorate %Block Block
+               OpDecorate %ubo DescriptorSet 1
+               OpDecorate %ubo Binding 0
+               OpDecorate %tex DescriptorSet 3
+               OpDecorate %tex Binding 0
+               OpDecorate %smp DescriptorSet 3
+               OpDecorate %smp Binding 1
+       %void = OpTypeVoid
+       %fnty = OpTypeFunction %void
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+         %v4 = OpTypeVector %float 4
+         %f0 = OpConstant %float 0
+       %int0 = OpConstant %int 0
+      %Block = OpTypeStruct %v4
+    %p_un_blk = OpTypePointer Uniform %Block
+    %p_un_v4 = OpTypePointer Uniform %v4
+   %p_out_v4 = OpTypePointer Output %v4
+        %img = OpTypeImage %float 3D 0 0 0 1 Unknown
+    %p_img = OpTypePointer UniformConstant %img
+        %sam = OpTypeSampler
+    %p_sam = OpTypePointer UniformConstant %sam
+       %sampled = OpTypeSampledImage %img
+        %ubo = OpVariable %p_un_blk Uniform
+        %tex = OpVariable %p_img UniformConstant
+        %smp = OpVariable %p_sam UniformConstant
+        %out = OpVariable %p_out_v4 Output
+       %main = OpFunction %void None %fnty
+      %entry = OpLabel
+         %cp = OpAccessChain %p_un_v4 %ubo %int0
+          %c = OpLoad %v4 %cp
+         %im = OpLoad %img %tex
+         %sm = OpLoad %sam %smp
+         %si = OpSampledImage %sampled %im %sm
+   %implicit = OpImageSampleProjImplicitLod %v4 %si %c
+   %explicit = OpImageSampleProjExplicitLod %v4 %si %c Lod %f0
+          %r = OpVectorShuffle %v4 %implicit %explicit 0 4 2 3
+               OpStore %out %r
+               OpReturn
+               OpFunctionEnd

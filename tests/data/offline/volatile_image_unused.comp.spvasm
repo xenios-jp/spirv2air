@@ -1,0 +1,27 @@
+; Reject a volatile image read with no observable result.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %unused "unused" %image
+OpExecutionMode %unused LocalSize 1 1 1
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 1
+OpDecorate %image Volatile
+OpDecorate %image Coherent
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint2 = OpTypeVector %uint 2
+%uint4 = OpTypeVector %uint 4
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%coord = OpConstantComposite %uint2 %one %zero
+%image_type = OpTypeImage %uint 2D 0 0 0 2 R32ui
+%image_ptr = OpTypePointer UniformConstant %image_type
+%image = OpVariable %image_ptr UniformConstant
+
+%unused = OpFunction %void None %fn
+%entry_u = OpLabel
+%handle_u = OpLoad %image_type %image
+%texel_u = OpImageRead %uint4 %handle_u %coord
+OpReturn
+OpFunctionEnd

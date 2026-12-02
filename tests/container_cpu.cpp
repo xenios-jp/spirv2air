@@ -147,7 +147,7 @@ bool check(const char* path, const std::vector<uint8_t>& ref) {
 
 // Target expectations from Apple's toolchain: the triple in the module and the header fields written by `metallib`
 // for MSL compiled at each deployment target (macosx, iphoneos and iphonesimulator SDKs).
-bool checkTargets() {
+bool checkTargets(const std::vector<uint8_t>& bitcode) {
   struct Case {
     mtlb::Platform platform;
     mtlb::Version os;
@@ -157,15 +157,29 @@ bool checkTargets() {
     uint16_t air_minor;
   };
   const Case cases[] = {
+      {mtlb::Platform::MacOS, {10, 15}, "air64-apple-macosx10.15.0", 0x8001, 4, 0, 2},
+      {mtlb::Platform::MacOS, {11, 0}, "air64_v23-apple-macosx11.0.0", 0x8001, 5, 0, 3},
+      {mtlb::Platform::MacOS, {12, 0}, "air64_v24-apple-macosx12.0.0", 0x8001, 6, 0x81, 4},
       {mtlb::Platform::MacOS, {14, 0}, "air64_v26-apple-macosx14.0.0", 0x8001, 7, 0x81, 6},
       {mtlb::Platform::MacOS, {15, 0}, "air64_v27-apple-macosx15.0.0", 0x8001, 8, 0x81, 7},
       {mtlb::Platform::MacOS, {26, 0}, "air64_v28-apple-macosx26.0.0", 0x8001, 9, 0x81, 8},
+      {mtlb::Platform::IOS, {12, 0}, "air64-apple-ios12.0.0", 0x0001, 3, 0, 1},
+      {mtlb::Platform::IOS, {14, 0}, "air64_v23-apple-ios14.0.0", 0x0001, 5, 0, 3},
+      {mtlb::Platform::IOS, {15, 0}, "air64_v24-apple-ios15.0.0", 0x0001, 6, 0x82, 4},
+      {mtlb::Platform::IOS, {17, 2}, "air64_v26-apple-ios17.2.0", 0x0001, 7, 0x82, 6},
+      {mtlb::Platform::IOSSimulator, {13, 0}, "air64-apple-ios13.0.0-simulator", 0x0001, 4, 0, 2},
+      {mtlb::Platform::IOSSimulator, {15, 0}, "air64_v24-apple-ios15.0.0-simulator", 0x0001, 6, 0x87, 4},
       {mtlb::Platform::IOS, {18, 0}, "air64_v27-apple-ios18.0.0", 0x0001, 8, 0x82, 7},
       {mtlb::Platform::IOSSimulator, {18, 0}, "air64_v27-apple-ios18.0.0-simulator", 0x0001, 8, 0x87, 7},
       {mtlb::Platform::IOS, {26, 0}, "air64_v28-apple-ios26.0.0", 0x0001, 9, 0x82, 8},
       {mtlb::Platform::IOS, {26, 2}, "air64_v28-apple-ios26.2.0", 0x0001, 9, 0x82, 8},
       {mtlb::Platform::IOSSimulator, {26, 0}, "air64_v28-apple-ios26.0.0-simulator", 0x0001, 9, 0x87, 8},
   };
+  mtlb::Function function;
+  function.name = "first";
+  function.bitcode = bitcode.data();
+  function.bitcode_size = bitcode.size();
+  std::vector<uint8_t> library(mtlb::library_size(&function, 1));
   bool ok = true;
   for (const Case& c : cases) {
     char buf[64];
@@ -175,16 +189,25 @@ bool checkTargets() {
                       t.file_version.minor == c.file_minor && t.os == c.os_byte && t.os_version.major == c.os.major &&
                       t.os_version.minor == c.os.minor && t.file_type == 0 &&
                       mtlb::air_version(c.platform, c.os).minor == c.air_minor;
-    if (!good) fprintf(stderr, "target mismatch: %s\n", c.triple);
-    ok = ok && good;
+    const size_t written = mtlb::write(library.data(), t, &function, 1);
+    const bool serialized = written == library.size() &&
+                            rd<uint16_t>(library.data() + 4) == c.platform_field &&
+                            rd<uint16_t>(library.data() + 8) == c.file_minor &&
+                            library[11] == c.os_byte &&
+                            rd<uint16_t>(library.data() + 12) == (c.os_byte ? c.os.major : 0) &&
+                            rd<uint16_t>(library.data() + 14) == (c.os_byte ? c.os.minor : 0);
+    if (!good || !serialized) fprintf(stderr, "target mismatch: %s\n", c.triple);
+    ok = ok && good && serialized;
   }
-  // Defaults select the oldest supported version; older requests are raised to it.
+  // An unspecified version preserves the default target. An explicit version can select an older format.
   const mtlb::Target mac = mtlb::make_target(mtlb::Platform::MacOS),
-                     ios = mtlb::make_target(mtlb::Platform::IOS, {17, 2});
+                     ios = mtlb::make_target(mtlb::Platform::IOS, {17, 2}),
+                     ios_default = mtlb::make_target(mtlb::Platform::IOS);
   const mtlb::Target legacy;
   ok = ok && mac.platform == legacy.platform && mac.os == legacy.os && mac.os_version.major == 14 &&
-       mac.file_version.minor == legacy.file_version.minor && ios.os_version.major == 18 && ios.os_version.minor == 0 &&
-       mtlb::make_target(mtlb::Platform::IOS).os_version.major == 18;
+       mac.file_version.minor == legacy.file_version.minor && ios.os_version.major == 17 && ios.os_version.minor == 2 &&
+       ios_default.os_version.major == 18 && ios_default.os_version.minor == 0 &&
+       ios_default.file_version.minor == 8 && ios_default.os == 0x82;
   if (!ok) fprintf(stderr, "target defaults mismatch\n");
   return ok;
 }
@@ -206,6 +229,6 @@ int main() {
   std::vector<uint8_t> tagged(mtlb::library_size(&function, 1));
   mtlb::write(tagged.data(), {}, &function, 1);
   ok = check("tagged-function", tagged) && ok;
-  ok = checkTargets() && ok;
+  ok = checkTargets(one) && ok;
   return ok ? 0 : 1;
 }

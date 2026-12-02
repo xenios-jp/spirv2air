@@ -18,8 +18,10 @@ The implementation targets the execution models and restricted instruction set d
 
 ## Debugging
 
+Build with `-DSPIRV2AIR_ENABLE_DIAGNOSTICS=OFF` to disable pass dumps and stage timing.
+
 - `S2A_DUMP_DIR=<dir>` writes numbered `.bc` files after each pass, plus the final metadata, for `llvm-dis` and similar tools. Create the directory first and use one per translation, because file names repeat. Dumping verifies the intermediate IR and does not change the output bytes.
-- `S2A_STAGE_TIMES` enables process-wide timing counters. It is meant for single-threaded profiling.
+- `S2A_STAGE_TIMES` enables process-wide timing counters. With parallel translation, the totals sum stage durations across translations.
 
 ## Amber conformance runner
 

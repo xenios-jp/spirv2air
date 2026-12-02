@@ -23,6 +23,7 @@
         %int = OpTypeInt 32 1
          %v4 = OpTypeVector %float 4
       %v4uint = OpTypeVector %uint 4
+    %fetchTy = OpTypeFunction %v4
        %int0 = OpConstant %int 0
        %int2 = OpConstant %int 2
        %int3 = OpConstant %int 3
@@ -37,6 +38,12 @@
         %out = OpVariable %p_out_v4 Output
        %main = OpFunction %void None %fnty
       %entry = OpLabel
+     %result = OpFunctionCall %v4 %fetch
+               OpStore %out %result
+               OpReturn
+               OpFunctionEnd
+      %fetch = OpFunction %v4 None %fetchTy
+  %fetchBody = OpLabel
         %cp0 = OpAccessChain %p_un_v4u %fs0 %int0
          %a = OpLoad %v4uint %cp0
         %cp3 = OpAccessChain %p_un_u %fs3 %int0 %int2
@@ -51,6 +58,5 @@
          %fb = OpConvertUToF %float %b
         %fcy = OpConvertUToF %float %cy
           %r = OpCompositeConstruct %v4 %fax %faw %fb %fcy
-               OpStore %out %r
-               OpReturn
+               OpReturnValue %r
                OpFunctionEnd

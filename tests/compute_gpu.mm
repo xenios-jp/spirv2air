@@ -8,6 +8,7 @@
 #include <spirv2air.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -34,13 +35,18 @@ std::vector<uint32_t> readWords(const char* path) {
 struct Context {
   id<MTLDevice> device;
   id<MTLCommandQueue> queue;
+  uint16_t minOsMajor = 0, minOsMinor = 0;
 };
 
 id<MTLComputePipelineState> makePipeline(const Context& c, const char* test, const char* path,
-                                         const spirv2air::Options& options, NSUInteger localThreads) {
+                                         spirv2air::Options options, NSUInteger localThreads,
+                                         int* bufferSizeSlot = nullptr) {
+  options.minOsMajor = c.minOsMajor;
+  options.minOsMinor = c.minOsMinor;
   std::vector<uint32_t> words = readWords(path);
-  spirv2air::Result r = spirv2air::translate(words.data(), words.size(), options);
+  auto r = spirv2air::translate(words.data(), words.size(), options);
   if (!r.ok()) return fprintf(stderr, "%s: translate failed: %s\n", test, r.error.c_str()), nil;
+  if (bufferSizeSlot) *bufferSizeSlot = r.bufferSizeBuffer;
   NSError* error = nil;
   dispatch_data_t data = dispatch_data_create(r.metallib.data(), r.metallib.size(), nullptr, nullptr);
   id<MTLLibrary> library = [c.device newLibraryWithData:data error:&error];
@@ -793,13 +799,787 @@ bool testAtomicExtra(const Context& c, const char* path) {
   return true;
 }
 
+bool testRawModule(const Context& c, const char* path, bool inlineFunctions) {
+  const char* test = inlineFunctions ? "raw module (inline)" : "raw module (retained helper)";
+  spirv2air::Options options;
+  options.entryPoint = "main";
+  options.executionModel = spirv2air::ExecutionModel::GLCompute;
+  options.bindings = {{1, 2, 0}};
+  options.inlineFunctions = inlineFunctions;
+  auto pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+  uint32_t zero = 0;
+  auto out = makeBuffer(c, &zero, sizeof(zero));
+  auto commands = [c.queue commandBuffer];
+  auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:out offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+  const auto result = *static_cast<const uint32_t*>(out.contents);
+  check(result == 9, test, "helper with specialized default", 0, result, 9);
+  return true;
+}
+
+bool testHlslCounter(const Context& c, const char* path) {
+  const char* test = "HLSL CounterBuffer";
+  constexpr unsigned outputSlot = 4, counterSlot = 7;
+  spirv2air::Options options;
+  options.bindings = {{0, 0, outputSlot, 0}, {0, 1, counterSlot, 0}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+
+  const uint32_t initialCount = 2;
+  const uint32_t initialOutput[] = {31, 32, 33, 34};
+  id<MTLBuffer> counter = makeBuffer(c, &initialCount, sizeof(initialCount));
+  id<MTLBuffer> output = makeBuffer(c, initialOutput, sizeof(initialOutput));
+  if (!counter || !output) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:output offset:0 atIndex:outputSlot];
+  [encoder setBuffer:counter offset:0 atIndex:counterSlot];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const uint32_t count = *static_cast<const uint32_t*>(counter.contents);
+  check(count == 3, test, "counter", 0, count, 3);
+  constexpr uint32_t expected[] = {31, 32, 77, 34};
+  const auto* actual = static_cast<const uint32_t*>(output.contents);
+  for (unsigned i = 0; i < 4; ++i)
+    check(actual[i] == expected[i], test, "output word", i, actual[i], expected[i]);
+  return true;
+}
+
+bool testComputeWords(const Context& c, const char* path, const char* test, unsigned groups,
+                      const std::array<uint32_t, 4>& expected, spirv2air::Options options = {}, unsigned localSize = 1) {
+  options.bindings = {{0, 0, 0, 0}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, localSize);
+  if (!pipeline) return false;
+  const uint32_t initial[4] = {};
+  id<MTLBuffer> out = makeBuffer(c, initial, sizeof(initial));
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:out offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(localSize, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(out.contents);
+  for (unsigned i = 0; i < 4; ++i)
+    check(actual[i] == expected[i], test, "output word", i, actual[i], expected[i]);
+  return true;
+}
+
+bool testSubgroupBuiltins(const Context& c, const char* path) {
+  const char* test = "subgroup builtins";
+  constexpr unsigned threads = 128;
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, threads);
+  if (!pipeline) return false;
+  const unsigned width = unsigned(pipeline.threadExecutionWidth);
+  if (!width || width >= threads || threads % width)
+    return fprintf(stderr, "%s: unexpected SIMD group width %u\n", test, width), false;
+
+  std::array<uint32_t, threads * 3> initial;
+  initial.fill(UINT32_MAX);
+  id<MTLBuffer> out = makeBuffer(c, initial.data(), sizeof(initial));
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:out offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(out.contents);
+  std::array<bool, threads> seen{};
+  for (unsigned i = 0; i < threads; ++i) {
+    const uint32_t size = actual[3 * i], lane = actual[3 * i + 1], group = actual[3 * i + 2];
+    check(size == width, test, "subgroup size", i, size, width);
+    check(lane < width, test, "lane in range", i, lane, width - 1);
+    check(group < threads / width, test, "subgroup in range", i, group, threads / width - 1);
+    if (lane < width && group < threads / width) {
+      const unsigned index = group * width + lane;
+      check(!seen[index], test, "duplicate (subgroup, lane)", i, index, 0);
+      seen[index] = true;
+    }
+  }
+  return true;
+}
+
+bool runBufferLayout(const Context& c, const char* path, const char* test,
+                     const std::vector<uint32_t>& expected, uint32_t guard,
+                     const std::vector<uint32_t>& input = {}) {
+  spirv2air::Options options;
+  options.bindings = {{0, 6, 3}};
+  if (!input.empty()) options.bindings.push_back({0, 2, 5});
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 4);
+  if (!pipeline) return false;
+
+  std::vector<uint32_t> initial(expected.size(), guard);
+  id<MTLBuffer> output = makeBuffer(c, initial.data(), initial.size() * sizeof(uint32_t));
+  id<MTLBuffer> source = input.empty() ? nil : makeBuffer(c, input.data(), input.size() * sizeof(uint32_t));
+  if (!output || (!input.empty() && !source)) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:output offset:0 atIndex:3];
+  if (source) [encoder setBuffer:source offset:0 atIndex:5];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(output.contents);
+  for (unsigned i = 0; i < expected.size(); ++i)
+    check(actual[i] == expected[i], test, "buffer word and padding", i, actual[i], expected[i]);
+  return true;
+}
+
+bool testBufferAggregate(const Context& c, const char* path) {
+  constexpr uint32_t guard = 0x5a5a5a5a;
+  std::vector<uint32_t> expected(4 * 2 * 20, guard);
+  for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned record = 0; record < 2; ++record) {
+      auto* cell = expected.data() + 40 * i + 20 * record;
+      for (unsigned row = 0; row < 3; ++row) {
+        cell[4 * row] = bits(float(i + row));
+        cell[4 * row + 1] = bits(float(i + row + 6));
+      }
+      cell[12] = i;
+      cell[16] = i + 7;
+    }
+  }
+  return runBufferLayout(c, path, "aggregate buffer layout", expected, guard);
+}
+
+bool testScalarBufferLayout(const Context& c, const char* path) {
+  constexpr uint32_t guard = 0xa5a5a5a5;
+  constexpr unsigned sourceStride = 23, outputStride = 21;
+  std::vector<uint32_t> input(4 * sourceStride);
+  std::vector<uint32_t> expected(4 * outputStride, guard);
+  for (unsigned i = 0; i < input.size(); ++i) input[i] = bits(float(i) - 40.f);
+  for (unsigned i = 0; i < 4; ++i)
+    input[sourceStride * i + 7] = ((100u + i) << 24) | ((17u + i) << 16) | 0xff00;
+  for (unsigned i = 0; i < 4; ++i) {
+    const unsigned sourceCell = i ^ 1u, column = i & 1u;
+    const uint32_t* src = input.data() + sourceStride * sourceCell;
+    uint32_t* dst = expected.data() + outputStride * i;
+    dst[7] = ((101u + sourceCell) << 24) | ((18u + sourceCell) << 16) | (guard & 0xff);
+    for (unsigned row = 0; row < 3; ++row) {
+      const uint32_t replacement = src[1 + 3 * column + row];
+      dst[1 + row] = replacement;
+      dst[4 + row] = src[14 + 2 * row + column];
+      for (unsigned col = 0; col < 2; ++col) {
+        dst[8 + 3 * col + row] = src[14 + 2 * row + col];
+        dst[14 + 2 * row + col] = col == column ? replacement : src[8 + 3 * col + row];
+      }
+    }
+  }
+  return runBufferLayout(c, path, "scalar buffer layout", expected, guard, input);
+}
+
+bool testPrivateFence(const Context& c, const char* path) {
+  const char* test = "private fence";
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, {}, 4);
+  if (!pipeline) return false;
+  const uint32_t zero = 0;
+  id<MTLBuffer> marker = makeBuffer(c, &zero, sizeof(zero));
+  if (!marker) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder dispatchThreadgroups:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
+  [encoder endEncoding];
+  id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+  [blit fillBuffer:marker range:NSMakeRange(0, sizeof(zero)) value:0x5a];
+  [blit endEncoding];
+  if (!wait(commands, test)) return false;
+  const uint32_t actual = *static_cast<const uint32_t*>(marker.contents);
+  check(actual == 0x5a5a5a5au, test, "GPU marker", 0, actual, 0x5a5a5a5au);
+  return true;
+}
+
+bool testStorageBufferArray(const Context& c, const char* path) {
+  const char* test = "storage buffer descriptor array";
+  spirv2air::Options options;
+  options.bindings = {{1, 2, 4}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+
+  constexpr size_t offset = 256, firstWord = offset / sizeof(uint32_t);
+  constexpr uint32_t guard = 0xa5a5a5a5;
+  id<MTLBuffer> buffers[3];
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  for (unsigned i = 0; i < 3; ++i) {
+    std::array<uint32_t, firstWord + 3> initial;
+    initial.fill(guard);
+    initial[firstWord] = 23 * (i + 1);
+    buffers[i] = makeBuffer(c, initial.data(), sizeof(initial));
+    if (!buffers[i]) return false;
+    [encoder setBuffer:buffers[i] offset:offset atIndex:4 + i];
+  }
+  [encoder dispatchThreadgroups:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto* actual = static_cast<const uint32_t*>(buffers[i].contents);
+    for (unsigned word = 0; word < firstWord; ++word)
+      check(actual[word] == guard, test, "prefix", word, actual[word], guard);
+    const uint32_t seed = 23 * (i + 1);
+    const uint32_t expected = seed + (i + 1) % 3 + 7;
+    check(actual[firstWord] == seed, test, "seed", i, actual[firstWord], seed);
+    check(actual[firstWord + 1] == expected, test, "output", i, actual[firstWord + 1], expected);
+    check(actual[firstWord + 2] == guard, test, "suffix", i, actual[firstWord + 2], guard);
+  }
+  return true;
+}
+
+bool testDescriptorAlias(const Context& c, const char* path) {
+  const char* test = "storage buffer descriptor alias";
+  spirv2air::Options options;
+  options.bindings = {{0, 2, 4}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+
+  constexpr std::array<uint32_t, 4> initial{11, 0x1234, 0xdead, 0xcafe}, expected{11, 14, 28, 0xcafe};
+  id<MTLBuffer> buffer = makeBuffer(c, initial.data(), sizeof(initial));
+  if (!buffer) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:buffer offset:0 atIndex:4];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(buffer.contents);
+  for (unsigned i = 0; i < expected.size(); ++i)
+    check(actual[i] == expected[i], test, "shared word", i, actual[i], expected[i]);
+  return true;
+}
+
+bool testUniformBufferArray(const Context& c, const char* path) {
+  const char* test = "uniform buffer descriptor array";
+  spirv2air::Options options;
+  options.bindings = {{1, 2, 4}, {1, 3, 6}, {1, 4, 7}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+
+  constexpr std::array<uint32_t, 4> values{11, 32, 17, 41};
+  constexpr std::array<NSUInteger, 4> slots{4, 5, 7, 8};
+  constexpr std::array<uint32_t, 3> initial{0, 0, 0xa5a5a5a5}, expected{88, 133, 0xa5a5a5a5};
+  id<MTLBuffer> output = makeBuffer(c, initial.data(), sizeof(initial));
+  if (!output) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  for (unsigned i = 0; i < slots.size(); ++i) {
+    const std::array<uint32_t, 4> input{values[i]};
+    id<MTLBuffer> buffer = makeBuffer(c, input.data(), sizeof(input));
+    if (!buffer) return false;
+    [encoder setBuffer:buffer offset:0 atIndex:slots[i]];
+  }
+  [encoder setBuffer:output offset:0 atIndex:6];
+  [encoder dispatchThreadgroups:MTLSizeMake(2, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(output.contents);
+  for (unsigned i = 0; i < expected.size(); ++i)
+    check(actual[i] == expected[i], test, "output word", i, actual[i], expected[i]);
+  return true;
+}
+
+
+bool testArrayLength(const Context& c, const char* path) {
+  const char* test = "runtime array length";
+  spirv2air::Options options;
+  options.bindings = {{0, 1, 2}, {0, 3, 4}};
+  int bufferSizeSlot = -1;
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1, &bufferSizeSlot);
+  if (!pipeline || bufferSizeSlot != 0) return false;
+
+  constexpr size_t offset = 256;
+  uint32_t data[2 * offset / sizeof(uint32_t)] = {11};
+  data[offset / sizeof(uint32_t)] = 19;
+  constexpr uint32_t guard = 0x5a5a5a5a;
+  constexpr uint32_t initial[] = {guard, guard, guard};
+  id<MTLBuffer> input = makeBuffer(c, data, sizeof(data));
+  id<MTLBuffer> output = makeBuffer(c, initial, sizeof(initial));
+  if (!input || !output) return false;
+
+  constexpr uint64_t ranges[][2] = {{16, 56}, {8, 28}, {51, 16}};
+  constexpr uint32_t expected[][2] = {{11, 22}, {11, 20}, {13, 19}};
+  for (unsigned i = 0; i < 3; ++i) {
+    const uint64_t sizes[] = {0, 0, ranges[i][0], ranges[i][1]};
+    id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:input offset:0 atIndex:2];
+    [encoder setBuffer:input offset:offset atIndex:3];
+    [encoder setBuffer:output offset:0 atIndex:4];
+    [encoder setBytes:sizes length:sizeof(sizes) atIndex:bufferSizeSlot];
+    [encoder dispatchThreadgroups:MTLSizeMake(2, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
+    if (!wait(commands, test)) return false;
+
+    const auto* actual = static_cast<const uint32_t*>(output.contents);
+    for (unsigned slot = 0; slot < 2; ++slot)
+      check(actual[slot] == expected[i][slot], test, "header plus length", slot, actual[slot], expected[i][slot]);
+    check(actual[2] == guard, test, "suffix", i, actual[2], guard);
+  }
+  return true;
+}
+
+
+bool testBufferCopy(const Context& c, const char* path) {
+  const char* test = "overlapping buffer copy";
+  spirv2air::Options options;
+  options.bindings = {{0, 2, 4}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 1);
+  if (!pipeline) return false;
+
+  constexpr uint32_t guard = 0xa5a5a5a5;
+  constexpr std::array<uint32_t, 9> initial{11, 23, 37, guard, guard, guard, guard, guard, guard};
+  constexpr std::array<uint32_t, 9> expected{11, 11, 23, 37, guard, 23, 23, 37, guard};
+  id<MTLBuffer> buffer = makeBuffer(c, initial.data(), sizeof(initial));
+  if (!buffer) return false;
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:buffer offset:0 atIndex:4];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* actual = static_cast<const uint32_t*>(buffer.contents);
+  for (unsigned i = 0; i < expected.size(); ++i)
+    check(actual[i] == expected[i], test, "copied word", i, actual[i], expected[i]);
+  return true;
+}
+
+bool testVariablePointers(const Context& c, const char* path) {
+  const char* test = "variable pointers";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0}, {0, 1, 1}, {0, 2, 2}};
+  constexpr unsigned width = 4;
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, width);
+  if (!pipeline) return false;
+
+  using Words = std::array<uint32_t, width * 4>;
+  constexpr Words a{11, 101, 102, 103, 22, 201, 202, 203, 33, 301, 302, 303, 44, 401, 402, 403};
+  constexpr Words b{55, 501, 502, 503, 66, 601, 602, 603, 77, 701, 702, 703, 88, 801, 802, 803};
+  const Words initial{};
+  id<MTLBuffer> first = makeBuffer(c, a.data(), sizeof(a));
+  id<MTLBuffer> second = makeBuffer(c, b.data(), sizeof(b));
+  id<MTLBuffer> output = makeBuffer(c, initial.data(), sizeof(initial));
+  if (!first || !second || !output) return false;
+
+  for (bool aliased : {false, true}) {
+    id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:first offset:0 atIndex:0];
+    [encoder setBuffer:(aliased ? first : second) offset:0 atIndex:1];
+    [encoder setBuffer:output offset:0 atIndex:2];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
+    [encoder endEncoding];
+    if (!wait(commands, test)) return false;
+
+    const uint32_t secondWord = aliased ? 22 : 66;
+    const uint32_t oddAlias = aliased ? 1 : 0;
+    const Words expected{
+        11, secondWord, uint32_t(-1), 1,
+        secondWord, 33, uint32_t(-2), 256 + oddAlias,
+        33, 44, uint32_t(-3), 513,
+        44, 11, uint32_t(-4), 770 + oddAlias};
+    const auto* actual = static_cast<const uint32_t*>(output.contents);
+    for (unsigned i = 0; i < expected.size(); ++i)
+      check(actual[i] == expected[i], test, "result word", i, actual[i], expected[i]);
+  }
+  return true;
+}
+
+id<MTLTexture> makeStorageTexture(const Context& c, MTLPixelFormat format, unsigned side,
+                                  unsigned layers, MTLTextureUsage usage) {
+  MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                 width:side height:side mipmapped:NO];
+  if (layers > 1) {
+    desc.textureType = MTLTextureType2DArray;
+    desc.arrayLength = layers;
+  }
+  desc.storageMode = MTLStorageModeShared;
+  desc.usage = usage;
+  return [c.device newTextureWithDescriptor:desc];
+}
+
+bool testStorageTextures(const Context& c, const char* path) {
+  const char* test = "integer storage textures";
+  spirv2air::Options options;
+  options.bindings = {{0, 2, 0, 4}, {1, 3, 0, 1}, {0, 9, 0, 5}};
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, 8);
+  if (!pipeline) return false;
+
+  constexpr unsigned side = 4, area = side * side, layers = 2, count = layers * area;
+  id<MTLTexture> signedInput = makeStorageTexture(c, MTLPixelFormatR8Sint, side, layers, MTLTextureUsageShaderRead);
+  id<MTLTexture> unsignedInput = makeStorageTexture(c, MTLPixelFormatR8Uint, side, layers, MTLTextureUsageShaderRead);
+  id<MTLTexture> output = makeStorageTexture(c, MTLPixelFormatR32Uint, side, layers, MTLTextureUsageShaderWrite);
+  if (!signedInput || !unsignedInput || !output) return false;
+
+  std::array<int8_t, count> signedValues;
+  std::array<uint8_t, count> unsignedValues;
+  for (unsigned i = 0; i < count; ++i) {
+    signedValues[i] = static_cast<int8_t>(int((i * 53u) & 255u) - 128);
+    unsignedValues[i] = static_cast<uint8_t>(255u - i * 7u);
+  }
+  const MTLRegion region = MTLRegionMake2D(0, 0, side, side);
+  for (unsigned layer = 0; layer < layers; ++layer) {
+    [signedInput replaceRegion:region mipmapLevel:0 slice:layer withBytes:signedValues.data() + layer * area
+                   bytesPerRow:side bytesPerImage:area];
+    [unsignedInput replaceRegion:region mipmapLevel:0 slice:layer withBytes:unsignedValues.data() + layer * area
+                     bytesPerRow:side bytesPerImage:area];
+  }
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:signedInput atIndex:4];
+  [encoder setTexture:unsignedInput atIndex:1];
+  [encoder setTexture:output atIndex:5];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 2, layers) threadsPerThreadgroup:MTLSizeMake(4, 2, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  std::array<uint32_t, count> texels;
+  for (unsigned layer = 0; layer < layers; ++layer)
+    [output getBytes:texels.data() + layer * area bytesPerRow:side * sizeof(uint32_t)
+        bytesPerImage:area * sizeof(uint32_t) fromRegion:region mipmapLevel:0 slice:layer];
+  for (unsigned i = 0; i < count; ++i) {
+    const uint32_t expected = (layers << 16) | (uint32_t(signedValues[i] + 128) << 8) | unsignedValues[i];
+    check(texels[i] == expected, test, "packed channels", i, texels[i], expected);
+  }
+  return true;
+}
+
+bool testFormatlessStorage(const Context& c, const char* path, const char* test) {
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}};
+  constexpr unsigned side = 4, count = side * side;
+  id<MTLComputePipelineState> pipeline = makePipeline(c, test, path, options, count);
+  if (!pipeline) return false;
+  id<MTLTexture> inout = makeStorageTexture(c, MTLPixelFormatR32Float, side, 1,
+                                            MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+  id<MTLTexture> output = makeStorageTexture(c, MTLPixelFormatRGBA8Unorm, side, 1, MTLTextureUsageShaderWrite);
+  if (!inout || !output) return false;
+
+  std::array<float, count> initial;
+  for (unsigned i = 0; i < count; ++i) initial[i] = i / 64.0f;
+  const MTLRegion region = MTLRegionMake2D(0, 0, side, side);
+  [inout replaceRegion:region mipmapLevel:0 withBytes:initial.data() bytesPerRow:side * sizeof(float)];
+  id<MTLCommandBuffer> commands = [c.queue commandBuffer];
+  id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:inout atIndex:0];
+  [encoder setTexture:output atIndex:1];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  std::array<float, count> updated;
+  std::array<uint32_t, count> texels;
+  [inout getBytes:updated.data() bytesPerRow:side * sizeof(float) fromRegion:region mipmapLevel:0];
+  [output getBytes:texels.data() bytesPerRow:side * sizeof(uint32_t) fromRegion:region mipmapLevel:0];
+  for (unsigned i = 0; i < count; ++i) {
+    const float value = initial[i] + 0.25f;
+    if (updated[i] != value)
+      return fprintf(stderr, "%s: texel %u is %g, expected %g\n", test, i, updated[i], value), false;
+    const uint32_t packed = 0xff008000u | uint32_t(std::lround(value * 255.0f));
+    check(texels[i] == packed, test, "read after write", i, texels[i], packed);
+  }
+  return true;
+}
+
+bool testStorageCube(const Context& c, const char* file) {
+  const char* test = "storage cube textures";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 2, 0, 2}, {0, 3, 0, 3}};
+  const auto pipeline = makePipeline(c, test, file, options, 4);
+  if (!pipeline) return false;
+
+  constexpr unsigned side = 2, area = side * side, faces = 6, arrayFaces = 2 * faces;
+  const auto region = MTLRegionMake2D(0, 0, side, side);
+  const auto makeCube = [&](MTLPixelFormat format, bool array, MTLTextureUsage usage) {
+    auto desc = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:format size:side mipmapped:NO];
+    desc.textureType = array ? MTLTextureTypeCubeArray : MTLTextureTypeCube;
+    desc.arrayLength = array ? 2 : 1;
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = usage;
+    return [c.device newTextureWithDescriptor:desc];
+  };
+  const auto arraySource = makeCube(MTLPixelFormatR32Float, true, MTLTextureUsageShaderRead);
+  const auto arrayTarget = makeCube(MTLPixelFormatR32Float, true, MTLTextureUsageShaderWrite);
+  const auto cubeSource = makeCube(MTLPixelFormatR32Uint, false, MTLTextureUsageShaderRead);
+  const auto cubeTarget = makeCube(MTLPixelFormatR32Uint, false, MTLTextureUsageShaderWrite);
+  if (!arraySource || !arrayTarget || !cubeSource || !cubeTarget) return false;
+
+  std::array<uint32_t, arrayFaces * area> arrayValues;
+  std::array<uint32_t, faces * area> cubeValues;
+  for (unsigned i = 0; i < arrayValues.size(); ++i) {
+    const float value = (i + 1) * 0.25f;
+    std::memcpy(&arrayValues[i], &value, sizeof(value));
+  }
+  for (unsigned i = 0; i < cubeValues.size(); ++i) cubeValues[i] = 0xf0000080u + i;
+  const auto upload = [&](id<MTLTexture> source, const auto& values) {
+    for (unsigned face = 0; face < values.size() / area; ++face)
+      [source replaceRegion:region mipmapLevel:0 slice:face withBytes:values.data() + face * area
+                bytesPerRow:side * sizeof(uint32_t) bytesPerImage:area * sizeof(uint32_t)];
+  };
+  const auto checkTexels = [&](id<MTLTexture> target, const auto& values) {
+    auto result = values;
+    for (unsigned face = 0; face < values.size() / area; ++face)
+      [target getBytes:result.data() + face * area bytesPerRow:side * sizeof(uint32_t)
+         bytesPerImage:area * sizeof(uint32_t) fromRegion:region mipmapLevel:0 slice:face];
+    for (unsigned i = 0; i < values.size(); ++i)
+      check(result[i] == values[i], test, "copied cube texel", i, result[i], values[i]);
+  };
+  upload(arraySource, arrayValues);
+  upload(cubeSource, cubeValues);
+  upload(arrayTarget, std::array<uint32_t, arrayFaces * area>{});
+  upload(cubeTarget, std::array<uint32_t, faces * area>{});
+  auto commands = [c.queue commandBuffer];
+  auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:arraySource atIndex:0];
+  [encoder setTexture:arrayTarget atIndex:1];
+  [encoder setTexture:cubeSource atIndex:2];
+  [encoder setTexture:cubeTarget atIndex:3];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, arrayFaces) threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+  checkTexels(arrayTarget, arrayValues);
+  checkTexels(cubeTarget, cubeValues);
+  return true;
+}
+
+bool testStorageDimensions(const Context& c, const char* file) {
+  const char* test = "16-bit storage texture size queries";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 2, 0, 0}};
+  constexpr unsigned side = 2, count = side * side * side;
+  const auto pipeline = makePipeline(c, test, file, options, count);
+  if (!pipeline) return false;
+
+  auto descriptor = [[MTLTextureDescriptor alloc] init];
+  descriptor.pixelFormat = MTLPixelFormatR32Float;
+  descriptor.storageMode = MTLStorageModeShared;
+  descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+  descriptor.textureType = MTLTextureType1D;
+  descriptor.width = count;
+  const auto line = [c.device newTextureWithDescriptor:descriptor];
+  descriptor.textureType = MTLTextureType3D;
+  descriptor.width = side;
+  descriptor.height = side;
+  descriptor.depth = side;
+  const auto volume = [c.device newTextureWithDescriptor:descriptor];
+  const std::array<float, count> zeros{};
+  const auto output = makeBuffer(c, zeros.data(), sizeof(zeros));
+  if (!line || !volume || !output) return false;
+
+  std::array<float, count> lineValues, volumeValues;
+  for (unsigned i = 0; i < count; ++i) {
+    lineValues[i] = 0.5f * i;
+    volumeValues[i] = float(i);
+  }
+  [line replaceRegion:MTLRegionMake1D(0, count) mipmapLevel:0
+                withBytes:lineValues.data() bytesPerRow:sizeof(lineValues)];
+  [volume replaceRegion:MTLRegionMake3D(0, 0, 0, side, side, side) mipmapLevel:0 slice:0
+                  withBytes:volumeValues.data() bytesPerRow:side * sizeof(float)
+               bytesPerImage:side * side * sizeof(float)];
+
+  const auto commands = [c.queue commandBuffer];
+  const auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:line atIndex:0];
+  [encoder setTexture:volume atIndex:1];
+  [encoder setBuffer:output offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(side, side, side)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* values = static_cast<const float*>(output.contents);
+  for (unsigned i = 0; i < count; ++i) {
+    const float expected = lineValues[i] + volumeValues[i] + count + 3 * side + 1;
+    if (values[i] != expected)
+      return fprintf(stderr, "%s: texel %u is %g, expected %g\n", test, i, values[i], expected), false;
+  }
+  return true;
+}
+
+bool testVolatileImageRead(const Context& c, const char* file) {
+  const char* test = "observable volatile storage image read";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0}, {0, 1, 0, 3}};
+  const auto pipeline = makePipeline(c, test, file, options, 1);
+  if (!pipeline) return false;
+
+  auto descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
+                                                                     width:2 height:1 mipmapped:NO];
+  descriptor.usage = MTLTextureUsageShaderRead;
+  descriptor.storageMode = MTLStorageModeShared;
+  const auto source = [c.device newTextureWithDescriptor:descriptor];
+  const uint32_t zero = 0;
+  const auto output = makeBuffer(c, &zero, sizeof(zero));
+  if (!source || !output) return false;
+
+  for (uint32_t expected : {0x135700aau, 0xe2014403u}) {
+    const std::array<uint32_t, 2> texels{0x12345678u, expected};
+    [source replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0
+                   withBytes:texels.data() bytesPerRow:sizeof(texels)];
+    *static_cast<uint32_t*>(output.contents) = 0;
+    const auto commands = [c.queue commandBuffer];
+    const auto encoder = [commands computeCommandEncoder];
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:output offset:0 atIndex:0];
+    [encoder setTexture:source atIndex:3];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
+    if (!wait(commands, test)) return false;
+
+    const uint32_t actual = *static_cast<const uint32_t*>(output.contents);
+    check(actual == expected, test, "texel readback", 0, actual, expected);
+  }
+  return true;
+}
+
+bool testPackedTexelBuffer(const Context& c, const char* file) {
+  const char* test = "packed texel buffers";
+  spirv2air::Options options;
+  options.bindings = {{0, 3, 0, 0}, {0, 7, 0, 1}, {0, 9, 0, 2}, {0, 11, 0, 3}};
+  const auto pipeline = makePipeline(c, test, file, options, 4);
+  if (!pipeline) return false;
+
+  constexpr unsigned width = 4096, height = 2, count = width * height;
+  const auto region = MTLRegionMake2D(0, 0, width, height);
+  const MTLPixelFormat formats[] = {MTLPixelFormatR32Uint, MTLPixelFormatR32Sint,
+                                   MTLPixelFormatR32Float, MTLPixelFormatR32Uint};
+  const MTLTextureUsage usage[] = {MTLTextureUsageShaderRead, MTLTextureUsageShaderRead,
+                                   MTLTextureUsageShaderWrite, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite};
+  id<MTLTexture> textures[4];
+  for (unsigned i = 0; i < 4; ++i) {
+    auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[i]
+                                                                   width:width height:height mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = usage[i];
+    textures[i] = [c.device newTextureWithDescriptor:desc];
+    if (!textures[i]) return false;
+  }
+
+  std::vector<uint32_t> source(count), initial(count), updated(count);
+  std::vector<int32_t> signedSource(count);
+  std::vector<float> output(count);
+  for (unsigned i = 0; i < count; ++i) {
+    source[i] = 3 * i + 1;
+    signedSource[i] = int32_t(i) - 19;
+    initial[i] = 7 * i + 2;
+  }
+  [textures[0] replaceRegion:region mipmapLevel:0 withBytes:source.data() bytesPerRow:width * sizeof(uint32_t)];
+  [textures[1] replaceRegion:region mipmapLevel:0 withBytes:signedSource.data() bytesPerRow:width * sizeof(int32_t)];
+
+  [textures[3] replaceRegion:region mipmapLevel:0 withBytes:initial.data() bytesPerRow:width * sizeof(uint32_t)];
+  const auto commands = [c.queue commandBuffer];
+  const auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  for (unsigned i = 0; i < 4; ++i) [encoder setTexture:textures[i] atIndex:i];
+  [encoder dispatchThreadgroups:MTLSizeMake(count / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  [textures[2] getBytes:output.data() bytesPerRow:width * sizeof(float) fromRegion:region mipmapLevel:0];
+  [textures[3] getBytes:updated.data() bytesPerRow:width * sizeof(uint32_t) fromRegion:region mipmapLevel:0];
+  for (unsigned i = 0; i < count; ++i) {
+    const uint32_t expected = source[i] + initial[i];
+    const float expectedOutput = float(expected) + float(signedSource[i]);
+    if (updated[i] != expected || output[i] != expectedOutput)
+      return fprintf(stderr, "packed texel buffer at index %u: got %u and %g, expected %u and %g\n",
+                     i, updated[i], output[i], expected, expectedOutput), false;
+  }
+  return true;
+}
+
+bool testTexelFetchDimensions(const Context& c, const char* file) {
+  const char* test = "sampled texel fetch dimensions";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 2, 0, 2}, {0, 3, 0, 0}};
+  constexpr unsigned side = 2, count = side * side * side;
+  const auto pipeline = makePipeline(c, test, file, options, count);
+  if (!pipeline) return false;
+
+  auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
+                                                                 width:side height:side mipmapped:NO];
+  desc.storageMode = MTLStorageModeShared;
+  desc.usage = MTLTextureUsageShaderRead;
+  desc.textureType = MTLTextureType2DArray;
+  desc.arrayLength = side;
+  const auto layers = [c.device newTextureWithDescriptor:desc];
+  desc.textureType = MTLTextureType3D;
+  desc.arrayLength = 1;
+  desc.depth = side;
+  const auto volume = [c.device newTextureWithDescriptor:desc];
+  desc.textureType = MTLTextureType1D;
+  desc.depth = desc.height = 1;
+  const auto line = [c.device newTextureWithDescriptor:desc];
+  const std::array<uint32_t, count> zeros{};
+  const auto output = makeBuffer(c, zeros.data(), sizeof(zeros));
+  if (!line || !layers || !volume || !output) return false;
+
+  const std::array<uint32_t, side> lineValues{5, 17};
+  const std::array<uint32_t, count> layerValues{17, 31, 65, 11, 78, 92, 46, 100};
+  const std::array<uint32_t, count> volumeValues{191, 126, 213, 175, 143, 181, 222, 257};
+  [line replaceRegion:MTLRegionMake1D(0, side) mipmapLevel:0 withBytes:lineValues.data()
+            bytesPerRow:sizeof(lineValues)];
+  for (unsigned layer = 0; layer < side; ++layer)
+    [layers replaceRegion:MTLRegionMake2D(0, 0, side, side) mipmapLevel:0 slice:layer
+                withBytes:layerValues.data() + layer * side * side bytesPerRow:side * sizeof(uint32_t)
+             bytesPerImage:side * side * sizeof(uint32_t)];
+  [volume replaceRegion:MTLRegionMake3D(0, 0, 0, side, side, side) mipmapLevel:0 slice:0
+                withBytes:volumeValues.data() bytesPerRow:side * sizeof(uint32_t)
+             bytesPerImage:side * side * sizeof(uint32_t)];
+
+  const auto commands = [c.queue commandBuffer];
+  const auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:line atIndex:0];
+  [encoder setTexture:layers atIndex:1];
+  [encoder setTexture:volume atIndex:2];
+  [encoder setBuffer:output offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(side, side, side)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* values = static_cast<const uint32_t*>(output.contents);
+  for (unsigned i = 0; i < count; ++i) {
+    const auto expected = lineValues[i % side] + layerValues[i] + volumeValues[i];
+    check(values[i] == expected, test, "texel sum", i, values[i], expected);
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 16)
+  if (argc != 50)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv\n"),
+                           "tables.spv lanes.spv raw_module.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv storage_cube.spv storage_dimensions.spv packed_texel_buffer.spv texel_fetch_dimensions.spv volatile_image_copy.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
+                           "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
+                           "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv storage_buffer_array.spv descriptor_alias.spv uniform_buffer_array.spv array_length.spv buffer_copy.spv variable_pointers.spv storage.spv formatless_storage.spv\n"),
            2;
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -819,6 +1599,52 @@ int main(int argc, char** argv) {
     ran = testStrictMul(c, argv[13], true) && ran;
     ran = testTables(c, argv[14]) && ran;
     ran = testLanes(c, argv[15]) && ran;
+    ran = testRawModule(c, argv[16], true) && ran;
+    ran = testRawModule(c, argv[16], false) && ran;
+    ran = testComputeWords(c, argv[17], "local boolean vector copy", 4, {7, 4, 13, 1}) && ran;
+    ran = testComputeWords(c, argv[18], "half arithmetic", 1,
+                           {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
+    ran = testFormatlessStorage(c, argv[19], "aliased storage texture views") && ran;
+    ran = testStorageCube(c, argv[20]) && ran;
+    ran = testStorageDimensions(c, argv[21]) && ran;
+    ran = testPackedTexelBuffer(c, argv[22]) && ran;
+    ran = testTexelFetchDimensions(c, argv[23]) && ran;
+    ran = testVolatileImageRead(c, argv[24]) && ran;
+    ran = testComputeWords(c, argv[argc - 25], "replicated composites", 1, {14, 60, 22, 22}) && ran;
+    ran = testComputeWords(c, argv[argc - 24], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
+    ran = testHlslCounter(c, argv[argc - 23]) && ran;
+    ran = testComputeWords(c, argv[argc - 22], "subgroup vote", 4, {5, 31, 16, 5}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 21], "subgroup ballot and elect", 1, {10, 68106, 10, 2570}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 20], "integer subgroup arithmetic", 1,
+                           {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 19], "floating-point subgroup arithmetic", 1,
+                           {0x021c002au, 0x022c046au, 0x046c0ccau, 0x0d8c194au}, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 18], "matrix instructions", 1, {1023, 1023, 1023, 1023}, {}, 4) && ran;
+    ran = testSubgroupBuiltins(c, argv[argc - 17]) && ran;
+    ran = testPrivateFence(c, argv[argc - 16]) && ran;
+    ran = testComputeWords(c, argv[argc - 15], "workgroup fence", 1, {104, 105, 106, 107}, {}, 128) && ran;
+    ran = testComputeWords(c, argv[argc - 14], "single-thread entry fence", 4, {37, 38, 39, 40}) && ran;
+    const std::array<uint32_t, 4> floatModeResults{0x80000000u, 0xff800000u, 1, 0};
+    ran = testComputeWords(c, argv[argc - 13], "signed-zero and NaN preservation", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 12], "explicit floating-point defaults", 1, floatModeResults, {}, 4) && ran;
+    ran = testComputeWords(c, argv[argc - 11], "workgroup booleans and narrow integers", 1,
+                           {621, 602, 714, 728}, {}, 4) && ran;
+    ran = testBufferAggregate(c, argv[argc - 10]) && ran;
+    ran = testScalarBufferLayout(c, argv[argc - 9]) && ran;
+    ran = testStorageBufferArray(c, argv[argc - 8]) && ran;
+    ran = testDescriptorAlias(c, argv[argc - 7]) && ran;
+    ran = testUniformBufferArray(c, argv[argc - 6]) && ran;
+    ran = testArrayLength(c, argv[argc - 5]) && ran;
+    ran = testBufferCopy(c, argv[argc - 4]) && ran;
+    ran = testVariablePointers(c, argv[argc - 3]) && ran;
+    ran = testStorageTextures(c, argv[argc - 2]) && ran;
+    ran = testFormatlessStorage(c, argv[argc - 1], "formatless storage textures") && ran;
+
+    const Context minimumTarget{device, c.queue, 10, 15};
+    ran = testRawModule(minimumTarget, argv[16], false) && ran;
+    ran = testAtomics(minimumTarget, argv[3]) && ran;
+    for (unsigned family = 0; family < 3; ++family)
+      ran = testCoverage(minimumTarget, argv[9 + family], family) && ran;
     if (!ran || failures)
       return fprintf(stderr, "compute_gpu: %d value failures%s\n", failures, ran ? "" : ", setup failed"), 1;
     printf("compute_gpu: ids, barriers, atomics, IEEE, numeric ops, packing, image queries, tables and lanes match\n");

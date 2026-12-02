@@ -1,0 +1,111 @@
+OpCapability Shader
+OpCapability VariablePointers
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %lane_id %a %b %output %scratch
+OpExecutionMode %main LocalSize 4 1 1
+OpDecorate %lane_id BuiltIn LocalInvocationIndex
+OpDecorate %a DescriptorSet 0
+OpDecorate %a Binding 0
+OpDecorate %a NonWritable
+OpDecorate %b DescriptorSet 0
+OpDecorate %b Binding 1
+OpDecorate %b NonWritable
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 2
+OpDecorate %data_block Block
+OpMemberDecorate %data_block 0 Offset 0
+OpDecorate %result_block Block
+OpMemberDecorate %result_block 0 Offset 0
+OpDecorate %padded_words ArrayStride 16
+OpDecorate %result_words ArrayStride 16
+OpDecorate %ptr_padded ArrayStride 16
+%void = OpTypeVoid
+%bool = OpTypeBool
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%vec4 = OpTypeVector %uint 4
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%three = OpConstant %uint 3
+%four = OpConstant %uint 4
+%eight = OpConstant %uint 8
+%minus_one = OpConstant %int -1
+%scratch_bias = OpConstant %int 3
+%shared_semantics = OpConstant %uint 264
+%padded_words = OpTypeArray %uint %four
+%result_words = OpTypeArray %vec4 %four
+%local_words = OpTypeArray %uint %four
+%data_block = OpTypeStruct %padded_words
+%result_block = OpTypeStruct %result_words
+%ptr_data = OpTypePointer StorageBuffer %data_block
+%ptr_result = OpTypePointer StorageBuffer %result_block
+%ptr_padded = OpTypePointer StorageBuffer %uint
+%ptr_vec = OpTypePointer StorageBuffer %vec4
+%ptr_lane = OpTypePointer Input %uint
+%ptr_scratch = OpTypePointer Workgroup %local_words
+%ptr_shared = OpTypePointer Workgroup %uint
+%ptr_slot = OpTypePointer Function %ptr_padded
+%fn = OpTypeFunction %void
+%null = OpConstantNull %ptr_padded
+%lane_id = OpVariable %ptr_lane Input
+%a = OpVariable %ptr_data StorageBuffer
+%b = OpVariable %ptr_data StorageBuffer
+%output = OpVariable %ptr_result StorageBuffer
+%scratch = OpVariable %ptr_scratch Workgroup
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%slot = OpVariable %ptr_slot Function
+%slot_copy = OpVariable %ptr_slot Function
+%lane = OpLoad %uint %lane_id
+%a_lane = OpAccessChain %ptr_padded %a %zero %lane
+%b_lane = OpAccessChain %ptr_padded %b %zero %lane
+%bit = OpBitwiseAnd %uint %lane %one
+%even = OpIEqual %bool %bit %zero
+%selected = OpSelect %ptr_padded %even %a_lane %b_lane
+OpStore %slot %selected
+OpCopyMemory %slot_copy %slot
+%loaded_ptr = OpLoad %ptr_padded %slot_copy
+%last_lane = OpIEqual %bool %lane %three
+%maybe_null = OpSelect %ptr_padded %last_lane %null %loaded_ptr
+%is_null = OpPtrEqual %bool %maybe_null %null
+%first_half = OpULessThan %bool %lane %two
+OpSelectionMerge %merge None
+OpBranchConditional %first_half %first %last
+%first = OpLabel
+OpBranch %merge
+%last = OpLabel
+OpBranch %merge
+%merge = OpLabel
+%chosen = OpPhi %ptr_padded %loaded_ptr %first %a_lane %last
+%word = OpLoad %uint %chosen
+%a_first = OpAccessChain %ptr_padded %a %zero %zero
+%a_next = OpPtrAccessChain %ptr_padded %a_lane %one
+%a_rewind = OpPtrAccessChain %ptr_padded %a_next %minus_one
+%diff = OpPtrDiff %int %a_first %a_next
+%equal_a = OpPtrEqual %bool %loaded_ptr %a_lane
+%rewind_wrong = OpPtrNotEqual %bool %a_rewind %a_lane
+%base = OpAccessChain %ptr_shared %scratch %zero
+%here = OpPtrAccessChain %ptr_shared %base %lane
+%last_shared = OpPtrAccessChain %ptr_shared %base %three
+%shared_diff = OpPtrDiff %int %here %last_shared
+OpStore %here %word
+OpControlBarrier %two %two %shared_semantics
+%next_lane = OpIAdd %uint %lane %one
+%neighbor = OpBitwiseAnd %uint %next_lane %three
+%neighbor_ptr = OpPtrAccessChain %ptr_shared %base %neighbor
+%neighbor_word = OpLoad %uint %neighbor_ptr
+%alias_flag = OpSelect %uint %equal_a %one %zero
+%null_flag = OpSelect %uint %is_null %two %zero
+%rewind_flag = OpSelect %uint %rewind_wrong %four %zero
+%shared_lane = OpIAdd %int %shared_diff %scratch_bias
+%shared_flag = OpShiftLeftLogical %uint %shared_lane %eight
+%flags_lo = OpBitwiseOr %uint %alias_flag %null_flag
+%flags_mid = OpBitwiseOr %uint %flags_lo %rewind_flag
+%flags = OpBitwiseOr %uint %flags_mid %shared_flag
+%diff_bits = OpBitcast %uint %diff
+%result = OpCompositeConstruct %vec4 %word %neighbor_word %diff_bits %flags
+%dst = OpAccessChain %ptr_vec %output %zero %lane
+OpStore %dst %result
+OpReturn
+OpFunctionEnd

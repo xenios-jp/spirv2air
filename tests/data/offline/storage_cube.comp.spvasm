@@ -1,0 +1,59 @@
+; Copy all faces of two float cubes and one integer cube using storage images.
+; GlobalInvocationId.z addresses a face. The array view uses six consecutive faces per cube.
+OpCapability Shader
+OpCapability ImageCubeArray
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid
+OpExecutionMode %main LocalSize 2 2 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %array_src DescriptorSet 0
+OpDecorate %array_src Binding 0
+OpDecorate %array_src NonWritable
+OpDecorate %array_dst DescriptorSet 0
+OpDecorate %array_dst Binding 1
+OpDecorate %array_dst NonReadable
+OpDecorate %cube_src DescriptorSet 0
+OpDecorate %cube_src Binding 2
+OpDecorate %cube_src NonWritable
+OpDecorate %cube_dst DescriptorSet 0
+OpDecorate %cube_dst Binding 3
+OpDecorate %cube_dst NonReadable
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%u3 = OpTypeVector %uint 3
+%u4 = OpTypeVector %uint 4
+%float = OpTypeFloat 32
+%f4 = OpTypeVector %float 4
+%six = OpConstant %uint 6
+%array_image = OpTypeImage %float Cube 0 1 0 2 R32f
+%cube_image = OpTypeImage %uint Cube 0 0 0 2 R32ui
+%array_ptr = OpTypePointer UniformConstant %array_image
+%cube_ptr = OpTypePointer UniformConstant %cube_image
+%input_ptr = OpTypePointer Input %u3
+%array_src = OpVariable %array_ptr UniformConstant
+%array_dst = OpVariable %array_ptr UniformConstant
+%cube_src = OpVariable %cube_ptr UniformConstant
+%cube_dst = OpVariable %cube_ptr UniformConstant
+%gid = OpVariable %input_ptr Input
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %u3 %gid
+%layer_face = OpCompositeExtract %uint %id 2
+%source_array = OpLoad %array_image %array_src
+%target_array = OpLoad %array_image %array_dst
+%array_data = OpImageRead %f4 %source_array %id
+OpImageWrite %target_array %id %array_data
+%first_cube = OpULessThan %bool %layer_face %six
+OpSelectionMerge %exit None
+OpBranchConditional %first_cube %copy_face %exit
+%copy_face = OpLabel
+%source_cube = OpLoad %cube_image %cube_src
+%target_cube = OpLoad %cube_image %cube_dst
+%cube_data = OpImageRead %u4 %source_cube %id
+OpImageWrite %target_cube %id %cube_data
+OpBranch %exit
+%exit = OpLabel
+OpReturn
+OpFunctionEnd

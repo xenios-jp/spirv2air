@@ -1,0 +1,19 @@
+; When both are present, WorkgroupSize (4 x 3 x 2) takes precedence over LocalSizeId (2 x 3 x 5).
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionModeId %main LocalSizeId %two %three %five
+               OpDecorate %size BuiltIn WorkgroupSize
+        %void = OpTypeVoid
+          %fn = OpTypeFunction %void
+        %uint = OpTypeInt 32 0
+         %two = OpConstant %uint 2
+       %three = OpConstant %uint 3
+        %five = OpConstant %uint 5
+       %uint3 = OpTypeVector %uint 3
+        %four = OpConstant %uint 4
+        %size = OpConstantComposite %uint3 %four %three %two
+        %main = OpFunction %void None %fn
+       %entry = OpLabel
+               OpReturn
+               OpFunctionEnd

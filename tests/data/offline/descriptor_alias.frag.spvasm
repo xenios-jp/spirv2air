@@ -1,0 +1,47 @@
+; Use one descriptor through both the combined and split SPIR-V declarations.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %combined %image %sampler %position %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %combined DescriptorSet 0
+OpDecorate %combined Binding 2
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 2
+OpDecorate %sampler DescriptorSet 0
+OpDecorate %sampler Binding 2
+OpDecorate %position BuiltIn FragCoord
+OpDecorate %color Location 0
+%void = OpTypeVoid
+%float = OpTypeFloat 32
+%float2 = OpTypeVector %float 2
+%float4 = OpTypeVector %float 4
+%half = OpConstant %float 0.5
+%image_type = OpTypeImage %float 2D 0 0 0 1 Unknown
+%sampler_type = OpTypeSampler
+%combined_type = OpTypeSampledImage %image_type
+%image_ptr = OpTypePointer UniformConstant %image_type
+%sampler_ptr = OpTypePointer UniformConstant %sampler_type
+%combined_ptr = OpTypePointer UniformConstant %combined_type
+%position_ptr = OpTypePointer Input %float4
+%color_ptr = OpTypePointer Output %float4
+%function = OpTypeFunction %void
+%combined = OpVariable %combined_ptr UniformConstant
+%image = OpVariable %image_ptr UniformConstant
+%sampler = OpVariable %sampler_ptr UniformConstant
+%position = OpVariable %position_ptr Input
+%color = OpVariable %color_ptr Output
+%main = OpFunction %void None %function
+%entry = OpLabel
+%frag = OpLoad %float4 %position
+%xy = OpVectorShuffle %float2 %frag %frag 0 1
+%uv = OpVectorTimesScalar %float2 %xy %half
+%first = OpLoad %combined_type %combined
+%a = OpImageSampleImplicitLod %float4 %first %uv
+%i = OpLoad %image_type %image
+%s = OpLoad %sampler_type %sampler
+%second = OpSampledImage %combined_type %i %s
+%b = OpImageSampleImplicitLod %float4 %second %uv
+%result = OpFAdd %float4 %a %b
+OpStore %color %result
+OpReturn
+OpFunctionEnd

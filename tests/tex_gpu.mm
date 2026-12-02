@@ -103,9 +103,9 @@ id<MTLTexture> makeTexture(id<MTLDevice> device, MTLTextureType type, int slices
 
 int main(int argc, const char** argv) {
   @autoreleasepool {
-    if (argc != 10) {
+    if (argc != 11) {
       fprintf(stderr, "usage: tex_gpu <layer2da.spv> <tex2d.spv> <cube.spv> <cubearray.spv> <tex3d.spv> ");
-      return fprintf(stderr, "<layer2dagrad.spv> <cubegrad.spv> <tex3dgrad.spv> <lodbias.spv>\n"), 2;
+      return fprintf(stderr, "<layer2dagrad.spv> <cubegrad.spv> <tex3dgrad.spv> <lodbias.spv> <tex3d_projected.spv>\n"), 2;
     }
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) return fprintf(stderr, "no Metal device\n"), 1;
@@ -126,8 +126,9 @@ int main(int argc, const char** argv) {
     id<MTLFunction> layerFn = load(argv[1]), twoDFn = load(argv[2]), cubeFn = load(argv[3]),
                     cubeArrayFn = load(argv[4]), threeDFn = load(argv[5]), layerGradFn = load(argv[6]),
                     cubeGradFn = load(argv[7]), threeDGradFn = load(argv[8]), lodBiasFn = load(argv[9]);
+    id<MTLFunction> projectedFn = load(argv[10]);
     if (!lodBiasFn || !layerFn || !twoDFn || !cubeFn || !cubeArrayFn || !threeDFn || !layerGradFn || !cubeGradFn ||
-        !threeDGradFn)
+        !threeDGradFn || !projectedFn)
       return 1;
 
     auto pipeline = [&](id<MTLFunction> fragment) -> id<MTLRenderPipelineState> {
@@ -141,6 +142,7 @@ int main(int argc, const char** argv) {
       return p;
     };
     id<MTLRenderPipelineState> layerState = pipeline(layerFn), twoDState = pipeline(twoDFn),
+                               projectedState = pipeline(projectedFn),
                                cubeState = pipeline(cubeFn), cubeArrayState = pipeline(cubeArrayFn),
                                threeDState = pipeline(threeDFn), layerGradState = pipeline(layerGradFn),
                                cubeGradState = pipeline(cubeGradFn), threeDGradState = pipeline(threeDGradFn),
@@ -150,7 +152,7 @@ int main(int argc, const char** argv) {
                                refCube = pipeline([source newFunctionWithName:@"ref_cube"]),
                                refCubeArray = pipeline([source newFunctionWithName:@"ref_cubearray"]),
                                ref3d = pipeline([source newFunctionWithName:@"ref_3d"]);
-    if (!lodBiasState || !refLodBias || !layerGradState || !cubeGradState || !threeDGradState || !layerState ||
+    if (!projectedState || !lodBiasState || !refLodBias || !layerGradState || !cubeGradState || !threeDGradState || !layerState ||
         !twoDState || !cubeState || !cubeArrayState || !threeDState || !ref2d || !refCube || !refCubeArray || !ref3d)
       return 1;
 
@@ -283,6 +285,17 @@ int main(int argc, const char** argv) {
     for (int k = 0; k < 4; ++k) {
       const float coord[4] = {0.5f, 0.5f, (k + 0.5f) / 4, 0};
       if (!compare("3D", threeDState, ref3d, volume, coord, k)) return 1;
+    }
+
+    for (int k = 0; k < 4; ++k) {
+      const float coord[4] = {1, 1, (k + 0.5f) / 2, 2};
+      float got[4];
+      if (!drawTranslated(projectedState, volume, coord, got)) return 1;
+      if (got[0] != float(k + 1) || got[1] != float(k + 1)) {
+        fprintf(stderr, "tex_gpu: projected 3D slice %d, got %g (implicit) and %g (explicit)\n",
+                k, got[0] - 1, got[1] - 1);
+        ++failures;
+      }
     }
 
     // The explicit-gradient forms: zero gradients select level 0, so the results are those of the lookups above.

@@ -1,0 +1,48 @@
+; Copy an overlapping buffer array, then copy one element through function storage.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %reader %writer
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %array ArrayStride 4
+OpDecorate %read_block Block
+OpDecorate %write_block Block
+OpMemberDecorate %read_block 0 Offset 0
+OpMemberDecorate %write_block 0 Offset 4
+OpMemberDecorate %write_block 1 Offset 20
+OpDecorate %reader DescriptorSet 0
+OpDecorate %reader Binding 2
+OpDecorate %reader NonWritable
+OpDecorate %reader Aliased
+OpDecorate %writer DescriptorSet 0
+OpDecorate %writer Binding 2
+OpDecorate %writer Aliased
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%three = OpConstant %uint 3
+%array = OpTypeArray %uint %three
+%read_block = OpTypeStruct %array
+%write_block = OpTypeStruct %array %array
+%read_ptr = OpTypePointer StorageBuffer %read_block
+%write_ptr = OpTypePointer StorageBuffer %write_block
+%array_ptr = OpTypePointer StorageBuffer %array
+%word_ptr = OpTypePointer StorageBuffer %uint
+%local_ptr = OpTypePointer Function %uint
+%function = OpTypeFunction %void
+%reader = OpVariable %read_ptr StorageBuffer
+%writer = OpVariable %write_ptr StorageBuffer
+%main = OpFunction %void None %function
+%entry = OpLabel
+%local = OpVariable %local_ptr Function
+%source = OpAccessChain %array_ptr %reader %zero
+%target = OpAccessChain %array_ptr %writer %zero
+%mirror = OpAccessChain %array_ptr %writer %one
+OpCopyMemory %target %source Volatile|Aligned 4 None
+OpCopyMemory %mirror %target None Volatile
+%target_second = OpAccessChain %word_ptr %writer %zero %one
+%mirror_first = OpAccessChain %word_ptr %writer %one %zero
+OpCopyMemory %local %target_second Nontemporal
+OpCopyMemory %mirror_first %local
+OpReturn
+OpFunctionEnd

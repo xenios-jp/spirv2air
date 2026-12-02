@@ -1,0 +1,71 @@
+; Constructors and stores to unread locals can be removed before Metal lowering.
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability CooperativeMatrixKHR
+               OpCapability ReplicatedCompositesEXT
+               OpExtension "SPV_EXT_replicated_composites"
+               OpExtension "SPV_KHR_cooperative_matrix"
+               OpMemoryModel Logical Vulkan
+               OpEntryPoint GLCompute %dead "dead" %ubo
+               OpEntryPoint GLCompute %live "live" %out
+               OpExecutionMode %dead LocalSize 1 1 1
+               OpExecutionMode %live LocalSize 32 1 1
+               OpDecorate %value SpecId 0
+               OpDecorate %uniform Block
+               OpMemberDecorate %uniform 0 Offset 0
+               OpDecorate %ubo DescriptorSet 0
+               OpDecorate %ubo Binding 0
+               OpDecorate %buffer Block
+               OpMemberDecorate %buffer 0 Offset 0
+               OpDecorate %items ArrayStride 4
+               OpDecorate %out DescriptorSet 0
+               OpDecorate %out Binding 1
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %float = OpTypeFloat 32
+       %zero = OpConstant %uint 0
+        %two = OpConstant %uint 2
+    %sixteen = OpConstant %uint 16
+       %onef = OpConstant %float 1
+      %value = OpSpecConstant %float 2
+        %vec = OpTypeVector %float 2
+   %vec_spec = OpSpecConstantCompositeReplicateEXT %vec %value
+       %pair = OpTypeArray %float %two
+   %pair_one = OpConstantCompositeReplicateEXT %pair %onef
+        %mat = OpTypeCooperativeMatrixKHR %float %two %sixteen %sixteen %two
+    %mat_one = OpConstantCompositeReplicateEXT %mat %onef
+    %vec_ptr = OpTypePointer Function %vec
+   %pair_ptr = OpTypePointer Function %pair
+    %mat_ptr = OpTypePointer Function %mat
+    %uniform = OpTypeStruct %float
+    %ubo_ptr = OpTypePointer Uniform %uniform
+   %ures_ptr = OpTypePointer Uniform %float
+        %ubo = OpVariable %ubo_ptr Uniform
+      %items = OpTypeRuntimeArray %float
+     %buffer = OpTypeStruct %items
+    %out_ptr = OpTypePointer StorageBuffer %buffer
+   %elem_ptr = OpTypePointer StorageBuffer %float
+        %out = OpVariable %out_ptr StorageBuffer
+
+       %dead = OpFunction %void None %fn
+ %dead_entry = OpLabel
+   %vec_slot = OpVariable %vec_ptr Function
+  %pair_slot = OpVariable %pair_ptr Function
+   %mat_slot = OpVariable %mat_ptr Function
+               OpStore %vec_slot %vec_spec
+               OpStore %pair_slot %pair_one
+               OpStore %mat_slot %mat_one
+    %ubo_val = OpAccessChain %ures_ptr %ubo %zero
+     %loaded = OpLoad %float %ubo_val
+  %replicate = OpCompositeConstructReplicateEXT %mat %loaded
+               OpStore %mat_slot %replicate
+               OpReturn
+               OpFunctionEnd
+
+       %live = OpFunction %void None %fn
+ %live_entry = OpLabel
+        %dst = OpAccessChain %elem_ptr %out %zero %zero
+               OpCooperativeMatrixStoreKHR %dst %mat_one %zero %sixteen
+               OpReturn
+               OpFunctionEnd

@@ -1,0 +1,60 @@
+               OpCapability Shader
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %input %output
+               OpExecutionMode %main LocalSize 1 1 1
+               OpDecorate %matrices Block
+               OpMemberDecorate %matrices 0 Offset 0
+               OpMemberDecorate %matrices 0 ColMajor
+               OpMemberDecorate %matrices 0 MatrixStride 8
+               OpMemberDecorate %matrices 1 Offset 16
+               OpMemberDecorate %matrices 1 ColMajor
+               OpMemberDecorate %matrices 1 MatrixStride 16
+               OpMemberDecorate %matrices 2 Offset 64
+               OpMemberDecorate %matrices 2 ColMajor
+               OpMemberDecorate %matrices 2 MatrixStride 16
+               OpDecorate %input DescriptorSet 0
+               OpDecorate %input Binding 1
+               OpDecorate %input NonWritable
+               OpDecorate %output DescriptorSet 0
+               OpDecorate %output Binding 0
+               OpDecorate %output NonReadable
+       %void = OpTypeVoid
+       %func = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+        %u0 = OpConstant %uint 0
+        %u1 = OpConstant %uint 1
+        %u2 = OpConstant %uint 2
+      %float = OpTypeFloat 32
+         %v2 = OpTypeVector %float 2
+         %v3 = OpTypeVector %float 3
+         %v4 = OpTypeVector %float 4
+         %m2 = OpTypeMatrix %v2 2
+         %m3 = OpTypeMatrix %v3 3
+         %m4 = OpTypeMatrix %v4 4
+   %matrices = OpTypeStruct %m2 %m3 %m4
+    %buffer = OpTypePointer StorageBuffer %matrices
+         %p2 = OpTypePointer StorageBuffer %m2
+         %p3 = OpTypePointer StorageBuffer %m3
+         %p4 = OpTypePointer StorageBuffer %m4
+      %input = OpVariable %buffer StorageBuffer
+     %output = OpVariable %buffer StorageBuffer
+       %main = OpFunction %void None %func
+      %entry = OpLabel
+        %in2 = OpAccessChain %p2 %input %u0
+        %in3 = OpAccessChain %p3 %input %u1
+        %in4 = OpAccessChain %p4 %input %u2
+         %a2 = OpLoad %m2 %in2
+         %a3 = OpLoad %m3 %in3
+         %a4 = OpLoad %m4 %in4
+         %b2 = OpExtInst %m2 %glsl MatrixInverse %a2
+         %b3 = OpExtInst %m3 %glsl MatrixInverse %a3
+         %b4 = OpExtInst %m4 %glsl MatrixInverse %a4
+       %out2 = OpAccessChain %p2 %output %u0
+       %out3 = OpAccessChain %p3 %output %u1
+       %out4 = OpAccessChain %p4 %output %u2
+               OpStore %out2 %b2
+               OpStore %out3 %b3
+               OpStore %out4 %b4
+               OpReturn
+               OpFunctionEnd

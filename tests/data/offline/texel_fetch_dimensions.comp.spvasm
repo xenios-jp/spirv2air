@@ -1,0 +1,79 @@
+; Fetch from sampled 1D, 2D array, and 3D textures with constant coordinate offsets.
+OpCapability Shader
+OpCapability Sampled1D
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %line %layers %volume %output
+OpExecutionMode %main LocalSize 2 2 2
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %line DescriptorSet 0
+OpDecorate %line Binding 0
+OpDecorate %layers DescriptorSet 0
+OpDecorate %layers Binding 1
+OpDecorate %volume DescriptorSet 0
+OpDecorate %volume Binding 2
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 3
+OpDecorate %output NonReadable
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %data ArrayStride 4
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%uint3 = OpTypeVector %uint 3
+%uint4 = OpTypeVector %uint 4
+%int2 = OpTypeVector %int 2
+%int3 = OpTypeVector %int 3
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%two = OpConstant %uint 2
+%four = OpConstant %uint 4
+%i0 = OpConstant %int 0
+%minus_one = OpConstant %int -1
+%left2 = OpConstantComposite %int2 %minus_one %i0
+%left3 = OpConstantComposite %int3 %minus_one %i0 %i0
+%right = OpConstantComposite %uint3 %one %zero %zero
+%image1 = OpTypeImage %uint 1D 0 0 0 1 Unknown
+%image2a = OpTypeImage %uint 2D 0 1 0 1 Unknown
+%image3 = OpTypeImage %uint 3D 0 0 0 1 Unknown
+%data = OpTypeRuntimeArray %uint
+%block = OpTypeStruct %data
+%gid_ptr = OpTypePointer Input %uint3
+%image1_ptr = OpTypePointer UniformConstant %image1
+%image2a_ptr = OpTypePointer UniformConstant %image2a
+%image3_ptr = OpTypePointer UniformConstant %image3
+%output_ptr = OpTypePointer StorageBuffer %block
+%word_ptr = OpTypePointer StorageBuffer %uint
+%gid = OpVariable %gid_ptr Input
+%line = OpVariable %image1_ptr UniformConstant
+%layers = OpVariable %image2a_ptr UniformConstant
+%volume = OpVariable %image3_ptr UniformConstant
+%output = OpVariable %output_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %uint3 %gid
+%x = OpCompositeExtract %uint %id 0
+%y = OpCompositeExtract %uint %id 1
+%z = OpCompositeExtract %uint %id 2
+%row = OpIMul %uint %y %two
+%plane = OpIMul %uint %z %four
+%row_start = OpIAdd %uint %row %plane
+%index = OpIAdd %uint %x %row_start
+%shifted_x = OpIAdd %uint %x %one
+%shifted = OpIAdd %uint3 %id %right
+%line_image = OpLoad %image1 %line
+%layers_image = OpLoad %image2a %layers
+%volume_image = OpLoad %image3 %volume
+%a = OpImageFetch %uint4 %line_image %shifted_x Lod|ConstOffset %zero %minus_one
+%b = OpImageFetch %uint4 %layers_image %shifted Lod|ConstOffset %zero %left2
+%c = OpImageFetch %uint4 %volume_image %shifted Lod|ConstOffset %zero %left3
+%a0 = OpCompositeExtract %uint %a 0
+%b0 = OpCompositeExtract %uint %b 0
+%c0 = OpCompositeExtract %uint %c 0
+%ab = OpIAdd %uint %a0 %b0
+%sum = OpIAdd %uint %ab %c0
+%word = OpAccessChain %word_ptr %output %zero %index
+OpStore %word %sum
+OpReturn
+OpFunctionEnd

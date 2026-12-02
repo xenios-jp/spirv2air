@@ -1,0 +1,83 @@
+; Query a 1D image width and 3D image size as 16-bit integers, then write and reread both textures.
+OpCapability Shader
+OpCapability Image1D
+OpCapability Int16
+OpCapability ImageQuery
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %line %volume %output
+OpExecutionMode %main LocalSize 2 2 2
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %line DescriptorSet 0
+OpDecorate %line Binding 0
+OpDecorate %volume DescriptorSet 0
+OpDecorate %volume Binding 1
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 2
+OpDecorate %output NonReadable
+OpDecorate %result Block
+OpMemberDecorate %result 0 Offset 0
+OpDecorate %words ArrayStride 4
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%ushort = OpTypeInt 16 0
+%ushort3 = OpTypeVector %ushort 3
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%u0 = OpConstant %uint 0
+%u2 = OpConstant %uint 2
+%u4 = OpConstant %uint 4
+%one = OpConstant %float 1
+%line_type = OpTypeImage %float 1D 0 0 0 2 R32f
+%volume_type = OpTypeImage %float 3D 0 0 0 2 R32f
+%words = OpTypeRuntimeArray %float
+%result = OpTypeStruct %words
+%gid_ptr = OpTypePointer Input %uint3
+%line_ptr = OpTypePointer UniformConstant %line_type
+%volume_ptr = OpTypePointer UniformConstant %volume_type
+%result_ptr = OpTypePointer StorageBuffer %result
+%word_ptr = OpTypePointer StorageBuffer %float
+%gid = OpVariable %gid_ptr Input
+%line = OpVariable %line_ptr UniformConstant
+%volume = OpVariable %volume_ptr UniformConstant
+%output = OpVariable %result_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%coord = OpLoad %uint3 %gid
+%x = OpCompositeExtract %uint %coord 0
+%y = OpCompositeExtract %uint %coord 1
+%z = OpCompositeExtract %uint %coord 2
+%row = OpIMul %uint %y %u2
+%plane = OpIMul %uint %z %u4
+%offset = OpIAdd %uint %row %plane
+%index = OpIAdd %uint %offset %x
+%lh = OpLoad %line_type %line
+%vh = OpLoad %volume_type %volume
+%line_width = OpImageQuerySize %ushort %lh
+%size = OpImageQuerySize %ushort3 %vh
+%width = OpCompositeExtract %ushort %size 0
+%height = OpCompositeExtract %ushort %size 1
+%depth = OpCompositeExtract %ushort %size 2
+%extent = OpIAdd %ushort %width %height
+%volume_extent = OpIAdd %ushort %extent %depth
+%dimensions = OpIAdd %ushort %line_width %volume_extent
+%dims = OpUConvert %uint %dimensions
+%scale = OpConvertUToF %float %dims
+%old_line = OpImageRead %float4 %lh %index
+%old_volume = OpImageRead %float4 %vh %coord
+%l = OpCompositeExtract %float %old_line 0
+%v = OpCompositeExtract %float %old_volume 0
+%new_line = OpFAdd %float %l %scale
+%new_volume = OpFAdd %float %v %one
+OpImageWrite %lh %index %new_line
+OpImageWrite %vh %coord %new_volume
+%line_value = OpImageRead %float4 %lh %index
+%volume_value = OpImageRead %float4 %vh %coord
+%line_result = OpCompositeExtract %float %line_value 0
+%volume_result = OpCompositeExtract %float %volume_value 0
+%sum = OpFAdd %float %line_result %volume_result
+%word = OpAccessChain %word_ptr %output %u0 %index
+OpStore %word %sum
+OpReturn
+OpFunctionEnd
