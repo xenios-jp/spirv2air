@@ -212,6 +212,21 @@ struct Pointer {
 enum class AttrClass { Pure, Bits, Texture, TextureRead, TextureWrite, TextureFence, Derivative, Discard, Atomic, Barrier, Count };
 enum class ImageAccess { Read = 1, Write = 2, ReadWrite = 3 };
 
+const char* textureVectorSuffix(const SType& scalar) {
+  return scalar.op == spv::OpTypeFloat ? ".v4f32" : scalar.isSigned ? ".s.v4i32" : ".u.v4i32";
+}
+
+const char* imageDimension(const SType& image) {
+  switch (image.dim) {
+    case spv::Dim1D: return "1d";
+    case spv::Dim2D: return image.multisampled ? "2d_ms" : image.arrayed ? "2d_array" : "2d";
+    case spv::Dim3D: return "3d";
+    case spv::DimCube: return image.arrayed ? "cube_array" : "cube";
+    case spv::DimBuffer: return "buffer_1d";
+    default: fail("image dimension " + std::to_string(image.dim));
+  }
+}
+
 class Translator {
  public:
   Translator(const uint32_t* words, size_t count, const Options& options)
@@ -289,6 +304,7 @@ class Translator {
 
   // ---- arithmetic helpers
   Value* splat(Value* s, unsigned n);
+  Value* leadingComponents(Value* value, unsigned count);
   Value* dot(Value* lhs, Value* rhs);
   Value* matrixTimesVector(Value* matrix, Value* vector);
   template <class F> Value* perComponent(ValueRef ops, F&& f);
@@ -358,9 +374,8 @@ class Translator {
   Value* demoted_ = nullptr;  // private i1 set by OpDemoteToHelperInvocation, created on first use
   Type *i1_, *i8_, *i16_, *i32_, *i64_, *f16_, *f32_, *v4f32_;
   Type *tlabTy_, *resHeapTy_, *smpHeapTy_, *samplerTy_;
-  Type *tex2d_ = nullptr, *tex2dMs_ = nullptr, *tex2dArray_ = nullptr;  // direct-binding textures
   std::map<int, Type*> textureTypes_;           // by spv::Dim, plus kArrayedKey for an arrayed image
-  static constexpr int kArrayedKey = 0x100;
+  static constexpr int kArrayedKey = 0x100, kMultisampledKey = 0x200;
   Value* arrayLayer(Value* coordinate);
 
   std::vector<SType> types_;
@@ -620,6 +635,8 @@ void Translator::decode() {
             c != spv::CapabilityIntegerFunctions2INTEL && c != spv::CapabilityReplicatedCompositesEXT &&
             c != spv::CapabilityDeviceGroup && c != spv::CapabilitySubgroupVoteKHR &&
             c != spv::CapabilityDrawParameters && c != spv::CapabilityMultiView &&
+            c != spv::CapabilityImage1D && c != spv::CapabilityImageCubeArray &&
+            c != spv::CapabilitySampledBuffer && c != spv::CapabilityImageBuffer &&
             c != spv::CapabilityStorageImageExtendedFormats &&
             c != spv::CapabilityStorageImageReadWithoutFormat &&
             c != spv::CapabilityStorageImageWriteWithoutFormat &&
@@ -1105,14 +1122,21 @@ void Translator::declareType(const Inst& in) {
       t.dim = spv::Dim(in.operand(2));
       t.arrayed = in.operand(4) != 0;
       if (directBindings()) {
-        // Direct bindings support sampled 2D images and 2D/2D-array storage images.
         t.multisampled = in.operand(5) != 0;
-        uint32_t sampled = in.operand(6);
-        if (sampled == 1) {
+        const uint32_t sampled = in.operand(6);
+        if (t.dim == spv::DimBuffer) {
+          if (t.arrayed || t.multisampled || in.operand(3) == 1 || (sampled != 1 && sampled != 2))
+            fail("unsupported texel buffer type");
+          if (sampled == 2 && in.operand(7) == spv::ImageFormatUnknown)
+            fail("storage texel buffer requires a declared format");
+          t.storageImage = sampled == 2;
+        } else if (sampled == 1) {
           if (t.dim != spv::Dim2D || t.arrayed) fail("direct-binding sampled image other than 2D");
         } else if (sampled == 2) {
-          if (t.dim != spv::Dim2D || (t.multisampled && t.arrayed))
-            fail("storage image other than 2D, 2D array, or multisampled 2D");
+          const bool supportedDimension = t.dim == spv::Dim2D || t.dim == spv::DimCube ||
+              (!t.arrayed && (t.dim == spv::Dim1D || t.dim == spv::Dim3D));
+          if (in.operand(3) == 1 || !supportedDimension || (t.multisampled && (t.dim != spv::Dim2D || t.arrayed)))
+            fail("unsupported storage image dimension, depth or sample count");
           t.storageImage = true;
         } else {
           fail("direct-binding image sampled=" + std::to_string(sampled));
@@ -1720,30 +1744,19 @@ void Translator::addDirectResourceArg(uint32_t var) {
         argOfInput_[var] = texture.arg;
         break;
       }
-      const char* access;
-      const char* prefix;
-      Type* texTy = nullptr;
-      if (image.storageImage) {
-        const ImageAccess imageAccess = storageImageAccess(index);
-        access = imageAccess == ImageAccess::Read ? "read"
-                 : imageAccess == ImageAccess::Write ? "write" : "read_write";
-        prefix = image.multisampled ? "texture2d_ms<" : image.arrayed ? "texture2d_array<" : "texture2d<";
-        Type*& slot = image.multisampled ? tex2dMs_ : image.arrayed ? tex2dArray_ : tex2d_;
-        if (!slot) slot = m_.structTy(image.multisampled ? "struct._texture_2d_ms_t"
-                                     : image.arrayed ? "struct._texture_2d_array_t" : "struct._texture_2d_t");
-        texTy = slot;
-      } else {
-        // A multisampled texture can only be declared read; a plain one is sampled-image access.
-        access = image.multisampled ? "read" : "sample";
-        prefix = image.multisampled ? "texture2d_ms<" : "texture2d<";
-        Type*& slot = image.multisampled ? tex2dMs_ : tex2d_;
-        if (!slot) slot = m_.structTy(image.multisampled ? "struct._texture_2d_ms_t" : "struct._texture_2d_t");
-        texTy = slot;
-      }
+      const bool texelBuffer = image.dim == spv::DimBuffer;
+      const ImageAccess imageAccess = image.storageImage ? storageImageAccess(index) : ImageAccess::Read;
+      const char* access = image.storageImage
+                               ? (imageAccess == ImageAccess::Read ? "read"
+                                  : imageAccess == ImageAccess::Write ? "write" : "read_write")
+                               : (image.multisampled || texelBuffer ? "read" : "sample");
+      const std::string prefix = texelBuffer ? "texture_buffer<" : std::string("texture") + imageDimension(image) + "<";
+      const unsigned key = image.dim | (image.arrayed ? kArrayedKey : 0) |
+                           (image.multisampled ? kMultisampledKey : 0);
       texture.arg = int(addArg(
-          m_.ptrTy(texTy, 1),
+          m_.ptrTy(textureTypes_.at(key), 1),
           {S("air.texture"), S("air.location_index"), I(index), I(1), S(std::string("air.") + access),
-           S("air.arg_type_name"), S(std::string(prefix) + component + ", " + access + ">"),
+           S("air.arg_type_name"), S(prefix + component + ", " + access + ">"),
            S("air.arg_name"), S("texture" + std::to_string(index))}));
       argOfInput_[var] = texture.arg;
       break;
@@ -2694,6 +2707,14 @@ Value* Translator::splat(Value* s, unsigned n) {
   Value* v = b_->insertElement(m_.constUndef(vt), s, cint(0));
   std::vector<Constant*> zeros(n, m_.constInt(i32_, 0));
   return b_->shuffleVector(v, m_.constUndef(vt), m_.constAggregate(m_.vecTy(i32_, n), zeros));
+}
+
+Value* Translator::leadingComponents(Value* value, unsigned count) {
+  if (value->type->kind != Type::Vector || value->type->n == count) return value;
+  if (count == 1) return b_->extractElement(value, cint(0));
+  std::vector<Constant*> lanes;
+  for (unsigned i = 0; i < count; ++i) lanes.push_back(m_.constInt(i32_, i));
+  return b_->shuffleVector(value, value, m_.constAggregate(m_.vecTy(i32_, count), lanes));
 }
 
 Value* Translator::dot(Value* lhs, Value* rhs) {
@@ -4312,8 +4333,7 @@ Value* Translator::imageQuery(const Inst& in) {
   const SType& image = type(it->second);
   std::string suffix;
   if (directBindings()) {
-    if (image.dim != spv::Dim2D) fail("direct image query dimension");
-    suffix = image.multisampled ? "texture_2d_ms" : image.arrayed ? "texture_2d_array" : "texture_2d";
+    suffix = std::string("texture_") + imageDimension(image);
   } else {
     if (image.multisampled) fail("multisampled graphics image query");
     if (image.dim == spv::Dim2D)
@@ -4326,11 +4346,19 @@ Value* Translator::imageQuery(const Inst& in) {
       fail("image query dimension");
   }
   Value* texture = val(in.operand(2));
+  Type* result = llvmType(in.operand(0));
+  Type* component = scalarType(result);
+  if (component->kind != Type::Int || component->n > 32) fail("unsupported image query result type");
   auto query = [&](const char* what, bool lod) {
     std::vector<Value*> args = {texture};
     if (lod && !image.multisampled) args.push_back(in.op == spv::OpImageQuerySizeLod ? val(in.operand(3)) : cint(0));
-    return intrinsic(std::string("air.get_") + what + "_" + suffix, i32_, args, AttrClass::TextureRead);
+    Value* value = intrinsic(std::string("air.get_") + what + "_" + suffix, i32_, args, AttrClass::TextureRead);
+    return component == i32_ ? value : b_->cast(Trunc, value, component);
   };
+  if (image.dim == spv::DimBuffer) {
+    if (in.op != spv::OpImageQuerySize) fail("texel buffers only support a length query");
+    return query("width", false);
+  }
   if (in.op == spv::OpImageQueryLevels) {
     if (image.multisampled) fail("mip levels of multisampled image");
     return query("num_mip_levels", false);
@@ -4339,8 +4367,8 @@ Value* Translator::imageQuery(const Inst& in) {
     if (!image.multisampled) fail("sample count of non-multisampled image");
     return query("num_samples", false);
   }
-  Type* result = llvmType(in.operand(0));
-  unsigned dimensions = image.dim == spv::Dim3D ? 3 : 2;
+  const unsigned dimensions = image.dim == spv::Dim1D ? 1 : image.dim == spv::Dim3D ? 3 : 2;
+  if (dimensions == 1) return query("width", true);
   Value* r = m_.constUndef(result);
   const char* names[] = {"width", "height", "depth"};
   for (unsigned k = 0; k < dimensions; ++k) r = b_->insertElement(r, query(names[k], true), cint(k));
@@ -4506,6 +4534,19 @@ Value* Translator::fetch(const Inst& in) {
   if (image.storageImage) fail("OpImageFetch on a storage image");
   const SType& texel = type(image.elem);
   uint32_t mask = in.wc > 5 ? in.operand(4) : 0;
+  if (image.dim == spv::DimBuffer) {
+    uint32_t allowed = spv::ImageOperandsConstOffsetMask | spv::ImageOperandsNontemporalMask;
+    if (texel.op == spv::OpTypeInt)
+      allowed |= texel.isSigned ? spv::ImageOperandsSignExtendMask : spv::ImageOperandsZeroExtendMask;
+    if (mask & ~allowed) fail("texel buffer fetch operands");
+    Value* coord = leadingComponents(val(in.operand(3)), 1);
+    if (mask & spv::ImageOperandsConstOffsetMask) coord = b_->binop(Add, coord, val(in.w[6]));
+    Type* vec = m_.vecTy(texel.op == spv::OpTypeFloat ? f32_ : i32_, 4);
+    Value* result = intrinsic(std::string("air.read_texture_buffer_1d") + textureVectorSuffix(texel),
+                              m_.literalStructTy({vec, i8_}), {val(in.operand(2)), coord, cint(1)},
+                              AttrClass::TextureRead);
+    return b_->extractValue(result, {0});
+  }
   if (mask & ~uint32_t(spv::ImageOperandsLodMask | spv::ImageOperandsSampleMask)) fail("fetch operands");
   if (bool(mask & spv::ImageOperandsSampleMask) != image.multisampled) fail("fetch operand does not match the image");
   Value* index = mask ? val(in.w[6]) : cint(0);
@@ -4550,7 +4591,9 @@ Value* Translator::storageImageIO(const Inst& in) {
   const uint32_t mask = in.wc > maskWord ? in.w[maskWord] : 0;
   const SType& texelType = type(image.elem);
   const bool floating = texelType.op == spv::OpTypeFloat;
+  const bool texelBuffer = image.dim == spv::DimBuffer;
   unsigned supported = spv::ImageOperandsNontemporalMask;
+  if (texelBuffer) supported |= spv::ImageOperandsConstOffsetMask;
   if (image.multisampled) supported |= spv::ImageOperandsSampleMask;
   if (!floating) supported |= texelType.isSigned ? spv::ImageOperandsSignExtendMask
                                                 : spv::ImageOperandsZeroExtendMask;
@@ -4559,22 +4602,32 @@ Value* Translator::storageImageIO(const Inst& in) {
     fail("multisampled storage image reads require one sample index");
 
   Value* coordinate = val(in.operand(base + 1));
-  if (coordinate->type->kind != Type::Vector || coordinate->type->elem != i32_ ||
-      coordinate->type->n < (image.arrayed ? 3u : 2u))
+  const bool cube = image.dim == spv::DimCube;
+  const unsigned dimensions = (image.dim == spv::Dim1D || texelBuffer) ? 1 : image.dim == spv::Dim3D ? 3 : 2;
+  const bool hasSlice = cube || image.arrayed;
+  const bool vector = coordinate->type->kind == Type::Vector;
+  const unsigned components = vector ? coordinate->type->n : 1;
+  if ((vector ? coordinate->type->elem : coordinate->type) != i32_ ||
+      components < dimensions + unsigned(hasSlice))
     fail("storage image coordinate type");
-  Type* xyType = m_.vecTy(i32_, 2);
-  Value* xy = coordinate;
-  if (coordinate->type != xyType) {
-    Constant* lanes = m_.constAggregate(xyType, {m_.constInt(i32_, 0), m_.constInt(i32_, 1)});
-    xy = b_->shuffleVector(coordinate, coordinate, lanes);
+  Value* coord = leadingComponents(coordinate, dimensions);
+  if (mask & spv::ImageOperandsConstOffsetMask) coord = b_->binop(Add, coord, val(in.w[maskWord + 1]));
+  ValueList args{handle, coord};
+  if (hasSlice) {
+    Value* slice = b_->extractElement(coordinate, cint(dimensions));
+    if (cube && image.arrayed) {
+      // SPIR-V uses a flat face index. Metal takes the face and array layer separately.
+      args.push_back(b_->binop(URem, slice, cint(6)));
+      args.push_back(b_->binop(UDiv, slice, cint(6)));
+    } else {
+      args.push_back(slice);
+    }
   }
-  ValueList args{handle, xy};
-  if (image.arrayed) args.push_back(b_->extractElement(coordinate, cint(2)));
 
   Type* scalar = floating ? f32_ : i32_;
   Type* vec4 = m_.vecTy(scalar, 4);
-  const std::string dim = image.multisampled ? "2d_ms" : image.arrayed ? "2d_array" : "2d";
-  const char* suffix = floating ? ".v4f32" : texelType.isSigned ? ".s.v4i32" : ".u.v4i32";
+  const std::string dim = imageDimension(image);
+  const char* suffix = textureVectorSuffix(texelType);
   if (write) {
     Value* texel = val(in.operand(base + 2));
     if (texel->type != vec4) {
@@ -4589,7 +4642,7 @@ Value* Translator::storageImageIO(const Inst& in) {
     }
     args.push_back(texel);
   }
-  args.push_back(image.multisampled ? val(in.w[maskWord + 1]) : cint(0));
+  if (!texelBuffer) args.push_back(image.multisampled ? val(in.w[maskWord + 1]) : cint(0));
   args.push_back(cint(unsigned(access)));
 
   if (write) {
@@ -4606,11 +4659,7 @@ Value* Translator::storageImageIO(const Inst& in) {
   Value* texel = b_->extractValue(
       intrinsic("air.read_texture_" + dim + suffix, m_.literalStructTy({vec4, i8_}), args, AttrClass::TextureRead),
       {0});
-  if (result == vec4) return texel;
-  if (result == scalar) return b_->extractElement(texel, cint(0));
-  std::vector<Constant*> lanes;
-  for (unsigned i = 0; i < result->n; ++i) lanes.push_back(m_.constInt(i32_, i));
-  return b_->shuffleVector(texel, texel, m_.constAggregate(m_.vecTy(i32_, result->n), lanes));
+  return leadingComponents(texel, result == scalar ? 1 : result->n);
 }
 
 // The array layer of an image sample: SPIR-V (and Vulkan) take clamp(RoundEven(coordinate), 0, layers - 1). rint is the
@@ -4739,11 +4788,14 @@ std::vector<uint8_t> Translator::run() {
   samplerTy_ = m_.structTy("struct._sampler_t");
   // The handle type follows the image type's Dim and Arrayed, so it matches the view type the host binds
   // (MTLTextureType2D/2DArray/Cube/CubeArray/3D). Apple's compiler writes these struct names for the MSL texture types.
+  textureTypes_[spv::Dim1D] = m_.structTy("struct._texture_1d_t");
   textureTypes_[spv::Dim2D] = m_.structTy("struct._texture_2d_t");
+  textureTypes_[spv::Dim2D | kMultisampledKey] = m_.structTy("struct._texture_2d_ms_t");
   textureTypes_[spv::Dim2D | kArrayedKey] = m_.structTy("struct._texture_2d_array_t");
   textureTypes_[spv::DimCube] = m_.structTy("struct._texture_cube_t");
   textureTypes_[spv::DimCube | kArrayedKey] = m_.structTy("struct._texture_cube_array_t");
   textureTypes_[spv::Dim3D] = m_.structTy("struct._texture_3d_t");
+  textureTypes_[spv::DimBuffer] = m_.structTy("struct._texture_buffer_1d_t");
 
 #ifdef SPIRV2AIR_ENABLE_DIAGNOSTICS
   StageTimer timer;

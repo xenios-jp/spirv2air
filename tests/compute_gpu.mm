@@ -1280,13 +1280,180 @@ bool testFormatlessStorage(const Context& c, const char* path, const char* test)
   return true;
 }
 
+bool testStorageCube(const Context& c, const char* file) {
+  const char* test = "storage cube textures";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 2, 0, 2}, {0, 3, 0, 3}};
+  const auto pipeline = makePipeline(c, test, file, options, 4);
+  if (!pipeline) return false;
+
+  constexpr unsigned side = 2, area = side * side, faces = 6, arrayFaces = 2 * faces;
+  const auto region = MTLRegionMake2D(0, 0, side, side);
+  const auto makeCube = [&](MTLPixelFormat format, bool array, MTLTextureUsage usage) {
+    auto desc = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:format size:side mipmapped:NO];
+    desc.textureType = array ? MTLTextureTypeCubeArray : MTLTextureTypeCube;
+    desc.arrayLength = array ? 2 : 1;
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = usage;
+    return [c.device newTextureWithDescriptor:desc];
+  };
+  const auto arraySource = makeCube(MTLPixelFormatR32Float, true, MTLTextureUsageShaderRead);
+  const auto arrayTarget = makeCube(MTLPixelFormatR32Float, true, MTLTextureUsageShaderWrite);
+  const auto cubeSource = makeCube(MTLPixelFormatR32Uint, false, MTLTextureUsageShaderRead);
+  const auto cubeTarget = makeCube(MTLPixelFormatR32Uint, false, MTLTextureUsageShaderWrite);
+  if (!arraySource || !arrayTarget || !cubeSource || !cubeTarget) return false;
+
+  std::array<uint32_t, arrayFaces * area> arrayValues;
+  std::array<uint32_t, faces * area> cubeValues;
+  for (unsigned i = 0; i < arrayValues.size(); ++i) {
+    const float value = (i + 1) * 0.25f;
+    std::memcpy(&arrayValues[i], &value, sizeof(value));
+  }
+  for (unsigned i = 0; i < cubeValues.size(); ++i) cubeValues[i] = 0xf0000080u + i;
+  const auto upload = [&](id<MTLTexture> source, const auto& values) {
+    for (unsigned face = 0; face < values.size() / area; ++face)
+      [source replaceRegion:region mipmapLevel:0 slice:face withBytes:values.data() + face * area
+                bytesPerRow:side * sizeof(uint32_t) bytesPerImage:area * sizeof(uint32_t)];
+  };
+  const auto checkTexels = [&](id<MTLTexture> target, const auto& values) {
+    auto result = values;
+    for (unsigned face = 0; face < values.size() / area; ++face)
+      [target getBytes:result.data() + face * area bytesPerRow:side * sizeof(uint32_t)
+         bytesPerImage:area * sizeof(uint32_t) fromRegion:region mipmapLevel:0 slice:face];
+    for (unsigned i = 0; i < values.size(); ++i)
+      check(result[i] == values[i], test, "copied cube texel", i, result[i], values[i]);
+  };
+  upload(arraySource, arrayValues);
+  upload(cubeSource, cubeValues);
+  upload(arrayTarget, std::array<uint32_t, arrayFaces * area>{});
+  upload(cubeTarget, std::array<uint32_t, faces * area>{});
+  auto commands = [c.queue commandBuffer];
+  auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:arraySource atIndex:0];
+  [encoder setTexture:arrayTarget atIndex:1];
+  [encoder setTexture:cubeSource atIndex:2];
+  [encoder setTexture:cubeTarget atIndex:3];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, arrayFaces) threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+  checkTexels(arrayTarget, arrayValues);
+  checkTexels(cubeTarget, cubeValues);
+  return true;
+}
+
+bool testStorageDimensions(const Context& c, const char* file) {
+  const char* test = "16-bit storage texture size queries";
+  spirv2air::Options options;
+  options.bindings = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 2, 0, 0}};
+  constexpr unsigned side = 2, count = side * side * side;
+  const auto pipeline = makePipeline(c, test, file, options, count);
+  if (!pipeline) return false;
+
+  auto descriptor = [[MTLTextureDescriptor alloc] init];
+  descriptor.pixelFormat = MTLPixelFormatR32Float;
+  descriptor.storageMode = MTLStorageModeShared;
+  descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+  descriptor.textureType = MTLTextureType1D;
+  descriptor.width = count;
+  const auto line = [c.device newTextureWithDescriptor:descriptor];
+  descriptor.textureType = MTLTextureType3D;
+  descriptor.width = side;
+  descriptor.height = side;
+  descriptor.depth = side;
+  const auto volume = [c.device newTextureWithDescriptor:descriptor];
+  const std::array<float, count> zeros{};
+  const auto output = makeBuffer(c, zeros.data(), sizeof(zeros));
+  if (!line || !volume || !output) return false;
+
+  std::array<float, count> lineValues, volumeValues;
+  for (unsigned i = 0; i < count; ++i) {
+    lineValues[i] = 0.5f * i;
+    volumeValues[i] = float(i);
+  }
+  [line replaceRegion:MTLRegionMake1D(0, count) mipmapLevel:0
+                withBytes:lineValues.data() bytesPerRow:sizeof(lineValues)];
+  [volume replaceRegion:MTLRegionMake3D(0, 0, 0, side, side, side) mipmapLevel:0 slice:0
+                  withBytes:volumeValues.data() bytesPerRow:side * sizeof(float)
+               bytesPerImage:side * side * sizeof(float)];
+
+  const auto commands = [c.queue commandBuffer];
+  const auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  [encoder setTexture:line atIndex:0];
+  [encoder setTexture:volume atIndex:1];
+  [encoder setBuffer:output offset:0 atIndex:0];
+  [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(side, side, side)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+
+  const auto* values = static_cast<const float*>(output.contents);
+  for (unsigned i = 0; i < count; ++i) {
+    const float expected = lineValues[i] + volumeValues[i] + count + 3 * side + 1;
+    if (values[i] != expected)
+      return fprintf(stderr, "%s: texel %u is %g, expected %g\n", test, i, values[i], expected), false;
+  }
+  return true;
+}
+
+bool testTexelBuffer(const Context& c, const char* file) {
+  const char* test = "native texel buffers";
+  spirv2air::Options options;
+  options.bindings = {{0, 3, 0, 0}, {0, 7, 0, 1}, {0, 9, 0, 2}, {0, 11, 0, 3}};
+  const auto pipeline = makePipeline(c, test, file, options, 4);
+  if (!pipeline) return false;
+
+  constexpr unsigned count = 8;
+  const MTLPixelFormat formats[] = {MTLPixelFormatR32Uint, MTLPixelFormatR32Sint,
+                                   MTLPixelFormatR32Float, MTLPixelFormatR32Uint};
+  const MTLTextureUsage usage[] = {MTLTextureUsageShaderRead, MTLTextureUsageShaderRead,
+                                   MTLTextureUsageShaderWrite, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite};
+  id<MTLBuffer> buffers[4];
+  id<MTLTexture> textures[4];
+  for (unsigned n = 0; n < 4; ++n) {
+    const NSUInteger alignment = [c.device minimumTextureBufferAlignmentForPixelFormat:formats[n]];
+    if (!alignment) return false;
+    const NSUInteger bytes = (count * sizeof(uint32_t) + alignment - 1) / alignment * alignment;
+    auto desc = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:formats[n]
+                         width:count resourceOptions:MTLResourceStorageModeShared usage:usage[n]];
+    buffers[n] = [c.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    textures[n] = [buffers[n] newTextureWithDescriptor:desc offset:0 bytesPerRow:bytes];
+    if (!textures[n]) return false;
+  }
+  auto* unsignedValues = static_cast<uint32_t*>(buffers[0].contents);
+  auto* signedValues = static_cast<int32_t*>(buffers[1].contents);
+  auto* floatOutput = static_cast<float*>(buffers[2].contents);
+  auto* readWrite = static_cast<uint32_t*>(buffers[3].contents);
+  for (unsigned i = 0; i < count; ++i) {
+    unsignedValues[i] = 3 * i + 1;
+    signedValues[i] = int32_t(i) - 19;
+  }
+  for (unsigned i = 0; i < count; ++i) {
+    readWrite[i] = 7 * i + 2;
+    floatOutput[i] = 0;
+  }
+  auto commands = [c.queue commandBuffer];
+  auto encoder = [commands computeCommandEncoder];
+  [encoder setComputePipelineState:pipeline];
+  for (unsigned n = 0; n < 4; ++n) [encoder setTexture:textures[n] atIndex:n];
+  [encoder dispatchThreadgroups:MTLSizeMake(3, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
+  [encoder endEncoding];
+  if (!wait(commands, test)) return false;
+  for (unsigned i = 0; i < count; ++i) {
+    const uint32_t expected = 10 * i + 3;
+    if (readWrite[i] != expected || floatOutput[i] != float(expected) + float(signedValues[i]))
+      return fprintf(stderr, "Incorrect texel buffer output at index %u\n", i), false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 44)
+  if (argc != 47)
     return fprintf(stderr, "usage: compute_gpu ids.spv shared.spv atomics.spv fetch.spv bits.spv ieee.spv pack.spv "
                            "strictmul.spv integer.spv float_math.spv packing.spv atomic_extra.spv strictmul_none.spv "
-                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
+                           "tables.spv lanes.spv local_copy_bool_vector.spv half_arithmetic.spv storage_alias.spv storage_cube.spv texel_buffer.spv storage_dimensions.spv replicated_composites.spv device_index.spv hlsl_counter.spv subgroup_vote.spv subgroup_ballot.spv "
                            "subgroup_integer_arithmetic.spv subgroup_float_arithmetic.spv matrix_instructions.spv "
                            "subgroup_builtins.comp.spv private_fence.spv workgroup_fence.spv entry_fence.spv float_preserve.spv compute_float_default.spv workgroup_types.spv aggregate.spv scalar_layout.spv storage_buffer_array.spv descriptor_alias.spv uniform_buffer_array.spv array_length.spv buffer_copy.spv variable_pointers.spv storage.spv formatless_storage.spv\n"),
            2;
@@ -1312,6 +1479,9 @@ int main(int argc, char** argv) {
     ran = testComputeWords(c, argv[17], "half arithmetic", 1,
                            {0x3f800000, 0x3c023c00, 0x4500c200, 0x41808400}) && ran;
     ran = testFormatlessStorage(c, argv[18], "aliased storage texture views") && ran;
+    ran = testStorageCube(c, argv[19]) && ran;
+    ran = testTexelBuffer(c, argv[20]) && ran;
+    ran = testStorageDimensions(c, argv[21]) && ran;
     ran = testComputeWords(c, argv[argc - 25], "replicated composites", 1, {14, 60, 22, 22}) && ran;
     ran = testComputeWords(c, argv[argc - 24], "single-device DeviceIndex", 4, {37, 38, 39, 40}) && ran;
     ran = testHlslCounter(c, argv[argc - 23]) && ran;
